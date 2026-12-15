@@ -101,7 +101,7 @@ describe("App catalog empty states", () => {
     await waitFor(() => {
       expect(screen.queryByText(/No resources match your filters\./)).not.toBeInTheDocument();
     });
-    expect(screen.getByText("Atlas of Stellar Networks")).toBeInTheDocument();
+    expect(await screen.findByText("Atlas of Stellar Networks")).toBeInTheDocument();
   });
 
   it("opens the in-browser x402 purchase modal from the Buy button (#168, #219)", async () => {
