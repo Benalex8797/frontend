@@ -39,30 +39,8 @@ export default defineConfig(({ mode }) => {
       // Split vendor libraries into separate, cache-friendly chunks
       rollupOptions: {
         output: {
-          manualChunks(id) {
-            // Keep Vite's shared dynamic-import helper out of the wallet chunk;
-            // otherwise the entry imports the whole Stellar SDK just to preload.
-            if (id.includes("vite/preload-helper")) return "preload-helper";
-            if (!id.includes("node_modules")) {
-              return undefined;
-            }
-            // `scheduler` must live with react-dom: leaving it in the generic
-            // "vendor" chunk creates a vendor <-> react-vendor import cycle
-            // that crashes the app on load ("Cannot set properties of undefined").
-            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
-              return "react-vendor";
-            }
-            if (/[\\/]node_modules[\\/](@stellar|@x402)[\\/]/.test(id)) {
-              return "stellar-vendor";
-            }
-            if (/[\\/]node_modules[\\/]@sentry[\\/]/.test(id)) {
-              return "sentry-vendor";
-            }
-            if (/[\\/]node_modules[\\/](i18next|react-i18next)[\\/]/.test(id)) {
-              return "i18n-vendor";
-            }
-            return "vendor";
-          },
+          // Keep dependencies shared with lazy imports in separate chunks.
+          // Rolldown can then load the monitoring SDK only when requested.
           chunkFileNames: "assets/[name]-[hash].js",
           entryFileNames: "assets/[name]-[hash].js",
         },
