@@ -36,7 +36,7 @@ export async function fetchCatalogWithCache(
     // Only network-level failures fall back to cache; HTTP errors, validation
     // failures and aborts are surfaced to the caller.
     if (!(err instanceof ApiError && err.kind === "unreachable")) throw err;
-    let raw: string | null = null;
+    let raw: string | null;
     try { raw = sessionStorage.getItem(key); } catch { throw err; }
     if (raw) {
       try {
