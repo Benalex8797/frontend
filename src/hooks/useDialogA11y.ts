@@ -74,7 +74,7 @@ export function useDialogA11y<T extends HTMLElement = HTMLDivElement>({
   onClose,
   canClose,
   isOpen = true,
-}: UseDialogA11yOptions): RefObject<T> {
+}: UseDialogA11yOptions): RefObject<T | null> {
   const dialogRef = useRef<T>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);

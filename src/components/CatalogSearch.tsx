@@ -25,7 +25,7 @@ interface Props {
   /** Called when a result is activated (Enter key or click). */
   onActivate?: (result: SearchResult) => void;
   /** Ref forwarded to the search input so the parent can focus it programmatically. */
-  searchInputRef?: React.RefObject<HTMLInputElement>;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   /** Called when the filter row should be toggled (e.g. via the `f` shortcut). */
   onToggleFilters?: () => void;
   /** Sort control rendered on the same row as the result count. */
