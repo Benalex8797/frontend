@@ -12,6 +12,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { useTheme } from "./hooks/useTheme.js";
 import { useAsync } from "./hooks/useAsync.js";
 import { useCatalog } from "./hooks/useCatalog.js";
+import { useCatalogSync } from "./hooks/useCatalogSync.js";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.js";
 import { useWalletConnection } from "./hooks/useWalletConnection.js";
 import { useKeyboardShortcuts, type ShortcutMap } from "./hooks/useKeyboardShortcuts.js";
@@ -46,6 +47,9 @@ type ActiveModal =
   | { kind: "preview";            resource: Resource }
   | { kind: "buy";                resource: Resource }
   | null;
+
+/** A creator edit confirmed at `at` (ms since epoch), shown until the catalog catches up. */
+interface ConfirmedEdit { id: string; at: number; patch: Partial<Resource> }
 
 type Tab = "catalog" | "dashboard" | "analytics" | "leaderboard" | "purchases" | "agent";
 type SortKey = "featured" | "price_asc" | "price_desc" | "title";
@@ -152,7 +156,7 @@ export default function App() {
   /** Monotonic counter so consecutive identical notifications still get a fresh toast identity. */
   const toastIdRef                     = useRef(0);
   const [filters, setFilters]           = useState<CatalogFilters>(DEFAULT_FILTERS);
-  const [overrides, setOverrides]       = useState<Record<string, { source: Resource[] | null; patch: Partial<Resource> }>>({});
+  const [edits, setEdits]               = useState<ConfirmedEdit[]>([]);
   const [tab, setTab]                   = useState<Tab>("catalog");
   const [showPublish, setShowPublish]   = useState(false);
   const [sidebarOpen, setSidebarOpen]   = useState(false);
@@ -163,6 +167,7 @@ export default function App() {
   /** id → title for every resource seen, so Purchases can name what was bought. */
   const [resourceTitles, setResourceTitles] = useState<Record<string, string>>({});
   const searchInputRef                  = useRef<HTMLInputElement>(null);
+  const menuButtonRef                   = useRef<HTMLButtonElement>(null);
   const { theme, toggleTheme }          = useTheme();
   const wallet                          = useWalletConnection();
   const { t, i18n }                     = useTranslation();
@@ -182,17 +187,22 @@ export default function App() {
     stale: catalogStale,
     syncedAt: catalogSyncedAt,
     loadedFilters,
+    requestedAt,
   } = useCatalog<Resource>(debouncedFilters);
+  const announcePublish = useCatalogSync(retryResources);
 
   /* registry stats */
   const { data: registryData } = useAsync(() => fetchRegistryStatus(), []);
 
   const resources = useMemo((): Resource[] => {
     if (!rawResources) return [];
-    
-    // A fresh server response supersedes optimistic edits from the previous response.
-    return rawResources.map((r) => ({ ...r, ...(overrides[r.id]?.source === rawResources ? overrides[r.id].patch : {}) }));
-  }, [rawResources, overrides]);
+
+    // Only a response requested after an edit was confirmed supersedes it; one
+    // already in flight at that point can still carry the old values.
+    const pending = edits.filter((edit) => edit.at >= requestedAt);
+    return rawResources.map((r) =>
+      pending.reduce((row, edit) => (edit.id === r.id ? { ...row, ...edit.patch } : row), r));
+  }, [rawResources, edits, requestedAt]);
 
   useEffect(() => {
     if (resourcesStatus !== "success" || !loadedFilters || hasActiveFilters(loadedFilters)) return;
@@ -225,8 +235,9 @@ export default function App() {
   }, [unfiltered, resources]);
 
   const applyOverride = useCallback((id: string, patch: Partial<Resource>) => {
-    setOverrides((prev) => ({ ...prev, [id]: { source: rawResources, patch: { ...(prev[id]?.source === rawResources ? prev[id].patch : {}), ...patch } } }));
-  }, [rawResources]);
+    const at = Date.now();
+    setEdits((prev) => [...prev.filter((edit) => edit.at >= requestedAt), { id, at, patch }]);
+  }, [requestedAt]);
 
   const closeModal = useCallback(() => setActiveModal(null), []);
   const dismissToast = useCallback(() => setToast(null), []);
@@ -274,8 +285,10 @@ export default function App() {
 
   const goTo = useCallback((next: Tab) => {
     setTab(next);
+    // The mobile menu slides away with the activated item, so hand focus back to its toggle.
+    if (sidebarOpen) menuButtonRef.current?.focus();
     setSidebarOpen(false);
-  }, []);
+  }, [sidebarOpen]);
 
   /* ── Wallet-signature login ──────────────────────────────────────────── */
   const signIn = useCallback(async () => {
@@ -509,7 +522,7 @@ export default function App() {
   /* ── Topbar ──────────────────────────────────────────────────────────── */
   const renderTopbar = () => (
     <header className="synapse-topbar">
-      <button className="synapse-icon-btn synapse-topbar__menu-btn"
+      <button ref={menuButtonRef} className="synapse-icon-btn synapse-topbar__menu-btn"
         onClick={() => setSidebarOpen((open) => !open)}
         aria-label={t("app.toggle_menu")} aria-expanded={sidebarOpen} aria-controls="app-sidebar">
         <svg width="18" height="18" fill="none" viewBox="0 0 18 18" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" aria-hidden="true">
@@ -637,6 +650,11 @@ export default function App() {
     <div className="synapse-shell">
       <a href="#main-content" className="synapse-skip-link">{t("app.skip_to_content")}</a>
 
+      {/* aria-current marks the active item; this announces it when the section changes. */}
+      <p className="synapse-sr-only" aria-live="polite">
+        {t("app.current_section", { section: t(TAB_TITLE_KEYS[tab]) })}
+      </p>
+
       {sidebarOpen && <div className="synapse-scrim" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
 
       {renderSidebar()}
@@ -726,7 +744,7 @@ export default function App() {
       {showPublish && isAuthenticated && (
         <Suspense fallback={<LazyModalFallback />}>
           <PublishModal apiKey={sessionToken ?? ""} onClose={() => setShowPublish(false)}
-            onPublished={() => retryResources()} />
+            onPublished={() => { retryResources(); announcePublish(); }} />
         </Suspense>
       )}
       <KeyboardShortcutsHelp isOpen={showShortcutsHelp} onClose={closeShortcutsHelp} shortcuts={shortcutHelpItems} />

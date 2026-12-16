@@ -15,6 +15,7 @@
     "nav_marketplace": "Mercado",
     "nav_creator": "Creador",
     "nav_label": "Navegación principal",
+    "current_section": "Sección actual: {{section}}",
     "toggle_menu": "Alternar menú",
     "publish_resource": "Publicar recurso",
     "registry_onchain_one": "{{count}} recurso en cadena",
