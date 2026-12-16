@@ -215,9 +215,18 @@ export async function prepareSetPrice(
  * On-chain registry stats for the sidebar. Non-critical, so it never throws;
  * null means "unknown" and the UI hides the stat rather than showing a fake 0.
  */
+/** Non-negative integer registry count, or null when the value is unusable. */
+function parseRegistryCount(body: unknown): number | null {
+  if (!isRecord(body)) return null;
+  const count = body.resourceCount;
+  return typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : null;
+}
+
 export async function fetchRegistryStatus(): Promise<{ resourceCount: number } | null> {
   try {
-    return await getJson<{ resourceCount: number }>("/registry/status", "Registry unavailable");
+    const body = await getJson<unknown>("/registry/status", "Registry unavailable");
+    const resourceCount = parseRegistryCount(body);
+    return resourceCount === null ? null : { resourceCount };
   } catch {
     return null;
   }

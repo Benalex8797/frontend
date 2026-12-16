@@ -2,7 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { fetchCatalog, fetchResourceMeta } from "./resources.js";
+import { fetchCatalog, fetchRegistryStatus, fetchResourceMeta } from "./resources.js";
 import { ResourceCard, type Resource } from "../components/ResourceCard.js";
 
 function respond(body: unknown, status = 200) {
@@ -103,5 +103,33 @@ describe("fetchCatalog", () => {
     expect(screen.getAllByRole("article")).toHaveLength(2);
     await userEvent.click(screen.getByRole("button", { name: "Open preview of Resource 4" }));
     expect(onPreview).toHaveBeenCalledWith(usable("4"));
+  });
+});
+
+describe("fetchRegistryStatus", () => {
+  it("shows zero as a valid count", async () => {
+    respond({ resourceCount: 0 });
+    await expect(fetchRegistryStatus()).resolves.toEqual({ resourceCount: 0 });
+  });
+
+  it("returns a positive integer count", async () => {
+    respond({ resourceCount: 42 });
+    await expect(fetchRegistryStatus()).resolves.toEqual({ resourceCount: 42 });
+  });
+
+  it.each([
+    { name: "negative", body: { resourceCount: -1 } },
+    { name: "fractional", body: { resourceCount: 1.5 } },
+    { name: "missing", body: {} },
+    { name: "non-numeric", body: { resourceCount: "42" } },
+    { name: "null", body: null },
+  ])("treats a $name count as unavailable", async ({ body }) => {
+    respond(body);
+    await expect(fetchRegistryStatus()).resolves.toBeNull();
+  });
+
+  it("returns null when the request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    await expect(fetchRegistryStatus()).resolves.toBeNull();
   });
 });
