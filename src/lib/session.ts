@@ -34,6 +34,7 @@ export interface AuthState {
 
 let currentSession: SessionToken | null = null;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let authGeneration = 0;
 
 const authStore = writable<AuthState>({
   authenticated: false,
@@ -141,6 +142,7 @@ export function setSession(session: SessionToken): void {
 }
 
 export function clearSession(): void {
+  authGeneration += 1;
   if (expiryTimer) clearTimeout(expiryTimer);
   expiryTimer = undefined;
   currentSession = null;
@@ -208,12 +210,21 @@ export async function authenticateWithWallet(
   signChallenge: (challenge: string) => Promise<string>,
   api: SessionApi
 ): Promise<SessionToken> {
+  const generation = authGeneration;
+  const ensureStillSigningIn = () => {
+    if (generation !== authGeneration) {
+      throw new SessionAuthError('Sign-in was cancelled because you signed out.');
+    }
+  };
+
   const challengeResponse = await api.requestChallenge(address);
+  ensureStillSigningIn();
   if (!challengeResponse?.challenge || !Number.isFinite(challengeResponse.expiresAt) || challengeResponse.expiresAt <= Date.now()) {
     throw new SessionAuthError('Failed to obtain authentication challenge');
   }
 
   const signature = await signChallenge(challengeResponse.challenge);
+  ensureStillSigningIn();
   if (!signature) {
     throw new SessionAuthError('Wallet signature was rejected');
   }
@@ -223,6 +234,7 @@ export async function authenticateWithWallet(
     challenge: challengeResponse.challenge,
     signature,
   });
+  ensureStillSigningIn();
 
   if (
     !exchangeResponse ||

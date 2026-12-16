@@ -38,6 +38,31 @@ describe("wallet sessions", () => {
     expect(() => setSession({ token: "token", expiresAt: NaN })).toThrow("Invalid or expired");
   });
 
+  it("ignores a deferred auth completion after signing out", async () => {
+    let resolveExchange!: (value: { token: string; expiresAt: number }) => void;
+    let exchangeStarted!: () => void;
+    const started = new Promise<void>((resolve) => { exchangeStarted = resolve; });
+    const api = {
+      requestChallenge: async () => ({ challenge: "challenge", expiresAt: Date.now() + 1000 }),
+      exchangeSignature: vi.fn(() => {
+        exchangeStarted();
+        return new Promise<{ token: string; expiresAt: number }>((resolve) => {
+          resolveExchange = resolve;
+        });
+      }),
+    };
+
+    const pending = authenticateWithWallet("wallet", async () => "wallet-signature", api);
+    const rejection = expect(pending).rejects.toThrow(/signed out/i);
+    await started;
+    clearSession();
+    resolveExchange({ token: "late-token", expiresAt: Date.now() + 60_000 });
+    await rejection;
+
+    expect(getSessionToken()).toBeNull();
+    expect(sessionStorage.getItem("session_token")).toBeNull();
+  });
+
   it("restores a session only with the wallet account that authenticated it", async () => {
     vi.resetModules();
     sessionStorage.clear();
