@@ -74,6 +74,26 @@ export async function fetchResourceMeta(id: string, signal?: AbortSignal): Promi
   );
 }
 
+/** Catalog fields a resource card needs in order to render and open. */
+const CATALOG_ROW_STRING_FIELDS = [
+  "id",
+  "title",
+  "price",
+  "resourceType",
+  "walletAddress",
+  "verificationStatus",
+  "onchainStatus",
+  "accessUrl",
+] as const;
+
+function isUsableCatalogRow(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    CATALOG_ROW_STRING_FIELDS.every((field) => typeof value[field] === "string") &&
+    typeof value.listed === "boolean"
+  );
+}
+
 export async function fetchCatalog(filters?: CatalogFilters, signal?: AbortSignal): Promise<unknown[]> {
   const params = new URLSearchParams();
   if (filters?.search) params.set("search", filters.search);
@@ -85,12 +105,13 @@ export async function fetchCatalog(filters?: CatalogFilters, signal?: AbortSigna
     params.set("resourceType", filters.resourceType);
 
   const qs = params.toString();
-  return getJson<unknown[]>(
+  const rows = await getJson<unknown[]>(
     `/resources${qs ? `?${qs}` : ""}`,
     "Couldn't load the catalog",
     { signal },
     isArray,
   );
+  return rows.filter(isUsableCatalogRow);
 }
 
 /** Resources owned by the API key holder. Callers supply the row shape. */
