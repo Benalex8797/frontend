@@ -1,9 +1,10 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useBuyResource } from "../hooks/useBuyResource.js";
 import { FREIGHTER_INSTALL_URL, FREIGHTER_NOT_FOUND_CODE, type WalletErrorCode } from "../lib/freighter.js";
 import { safeExternalUrl } from "../lib/safeUrl.js";
 import { useDialogA11y } from "../hooks/useDialogA11y.js";
+import { receiptUrl } from "../api/payments.js";
 import { formatPrice, shortAddress } from "./ResourceCard.js";
 
 interface BuyModalProps {
@@ -49,6 +50,52 @@ export function BuyModal({
   const { status, result, error, errorCode, buy, reset } = useBuyResource(walletAddress);
   const displayPrice = formatPrice(price);
   const safeResultUrl = result?.url ? safeExternalUrl(result.url) : null;
+
+  // Price conflict / changed quote state: the server quoted a different amount
+  // than the one the buyer originally confirmed. We surface the updated amount
+  // and require an explicit confirmation before prompting the wallet again.
+  const [pendingQuote, setPendingQuote] = useState<string | null>(null);
+  const [confirmedPrice, setConfirmedPrice] = useState<string | null>(null);
+
+  // Keep the last successful receipt ID around so the receipt route stays
+  // reachable even after the purchase confirmation is dismissed.
+  const [lastReceiptId, setLastReceiptId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const receiptId = result?.receiptId ?? null;
+    if (receiptId) setLastReceiptId(receiptId);
+  }, [result]);
+
+  // Detect a price conflict reported by the buy hook (either via a dedicated
+  // error code or an updated quoted amount in the result/error payload).
+  useEffect(() => {
+    const quoted =
+      (result as { quotedPrice?: string } | null)?.quotedPrice ??
+      (error as unknown as { quotedPrice?: string } | null)?.quotedPrice ??
+      null;
+    if (quoted && quoted !== price) {
+      setPendingQuote(quoted);
+    }
+  }, [result, error, price]);
+
+  const isPriceConflict =
+    pendingQuote !== null ||
+    errorCode === "PRICE_CONFLICT" ||
+    errorCode === "QUOTE_CHANGED";
+
+  const updatedPrice = pendingQuote ?? price;
+  const updatedDisplayPrice = formatPrice(updatedPrice);
+
+  const handleConfirmUpdatedPrice = useCallback(() => {
+    setConfirmedPrice(updatedPrice);
+    setPendingQuote(null);
+    buy(accessUrl);
+  }, [updatedPrice, buy, accessUrl]);
+
+  const handleDismissUpdatedPrice = useCallback(() => {
+    setPendingQuote(null);
+    reset();
+  }, [reset]);
 
   // Block close mid-payment so a half-signed flow isn't abandoned silently.
   const handleClose = useCallback(() => {
@@ -116,8 +163,48 @@ export function BuyModal({
             </dl>
           </div>
 
+          {/* ── Price conflict / changed quote ────────────────────────────── */}
+          {isPriceConflict && status !== "paying" && (
+            <div className="space-y-3 rounded-xl border border-warning/30 bg-warning-soft p-3.5">
+              <p className="text-sm font-medium text-warning">
+                {t("buy.price_changed", {
+                  defaultValue: "The price for this resource has changed.",
+                })}
+              </p>
+              <p className="text-sm text-fg">
+                {t("buy.updated_amount", {
+                  defaultValue: "Updated amount: {{price}} USDC",
+                  price: updatedDisplayPrice,
+                })}
+              </p>
+              <p className="text-xs text-fg-muted">
+                {t("buy.confirm_updated_amount", {
+                  defaultValue: "Confirm the updated amount before continuing to your wallet.",
+                })}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  onClick={handleConfirmUpdatedPrice}
+                  disabled={!walletAddress}
+                  className="synapse-btn synapse-btn--primary synapse-btn--sm"
+                >
+                  {t("buy.confirm_new_price", {
+                    defaultValue: "Confirm {{price}} USDC",
+                    price: updatedDisplayPrice,
+                  })}
+                </button>
+                <button
+                  onClick={handleDismissUpdatedPrice}
+                  className="synapse-btn synapse-btn--ghost synapse-btn--sm"
+                >
+                  {t("buy.cancel", { defaultValue: "Cancel" })}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ── Confirm ───────────────────────────────────────────────────── */}
-          {(status === "idle" || status === "paying") && (
+          {(status === "idle" || status === "paying") && !isPriceConflict && (
             <>
               {!walletAddress && (
                 <div className="space-y-3 rounded-xl border border-warning/30 bg-warning-soft p-3.5">
@@ -212,6 +299,32 @@ export function BuyModal({
                   {t("buy.settlement_no_hash")}
                 </p>
               )}
+
+              {result.receiptId && (
+                <a
+                  href={receiptUrl(result.receiptId)}
+                  className="inline-flex items-center gap-1 text-sm text-accent-text hover:underline"
+                >
+                  {t("buy.view_receipt", { defaultValue: "View receipt" })} ↗
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* ── Receipt route (persists after confirmation is dismissed) ──── */}
+          {status !== "success" && lastReceiptId && (
+            <div className="rounded-xl border border-line bg-surface-sunken p-3.5">
+              <p className="text-xs text-fg-muted">
+                {t("buy.receipt_available", {
+                  defaultValue: "Your receipt is available for the completed purchase.",
+                })}
+              </p>
+              <a
+                href={receiptUrl(lastReceiptId)}
+                className="mt-1 inline-flex items-center gap-1 text-sm text-accent-text hover:underline"
+              >
+                {t("buy.view_receipt", { defaultValue: "View receipt" })} ↗
+              </a>
             </div>
           )}
 
@@ -237,13 +350,15 @@ export function BuyModal({
                   )}
                 </div>
               </div>
-              <button
-                onClick={() => buy(accessUrl)}
-                disabled={!walletAddress}
-                className="synapse-btn synapse-btn--primary w-full"
-              >
-                {t("buy.try_again")}
-              </button>
+              {!isPriceConflict && (
+                <button
+                  onClick={() => buy(accessUrl)}
+                  disabled={!walletAddress}
+                  className="synapse-btn synapse-btn--primary w-full"
+                >
+                  {t("buy.try_again")}
+                </button>
+              )}
             </div>
           )}
 

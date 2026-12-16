@@ -5,6 +5,26 @@ import App from "./App.js";
 import { fetchCatalog, fetchRegistryStatus, fetchResourceMeta } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
 import { ApiError } from "./api/http.js";
+import type { Resource } from "./components/ResourceCard.js";
+import { CATALOG_CHANNEL } from "./hooks/useCatalogSync.js";
+import { clearSession, setSession } from "./lib/session.js";
+
+// Stand-ins that expose the callbacks App passes to the creator flows.
+const creator = vi.hoisted(() => ({ confirmPrice: (_price: string) => {} }));
+vi.mock("./components/CreatorDashboard.js", () => ({
+  CreatorDashboard: ({ onEditPrice }: { onEditPrice: (r: Resource) => void }) => (
+    <button onClick={() => onEditPrice({ id: "1", price: "5.00" } as Resource)}>edit price</button>
+  ),
+}));
+vi.mock("./components/EditPriceModal.js", () => ({
+  EditPriceModal: ({ onConfirmed }: { onConfirmed: (price: string) => void }) => (
+    // Captures the callback when the update starts, like an in-flight submit does.
+    <button onClick={() => { creator.confirmPrice = onConfirmed; }}>start update</button>
+  ),
+}));
+vi.mock("./components/PublishModal.js", () => ({
+  PublishModal: ({ onPublished }: { onPublished: () => void }) => <button onClick={onPublished}>finish publish</button>,
+}));
 
 vi.mock("./hooks/useBuyResource.js", () => ({ useBuyResource: () => ({ status: "idle", result: null, error: null, errorCode: null, buy: vi.fn(), reset: vi.fn() }) }));
 
@@ -326,5 +346,144 @@ describe("App shareable preview links (#368)", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(window.location.search).toBe("");
     expect(await screen.findByText("Atlas of Stellar Networks")).toBeInTheDocument();
+describe("App across tabs and refreshes", () => {
+  let otherTab: BroadcastChannel;
+
+  beforeEach(() => {
+    otherTab = new BroadcastChannel(CATALOG_CHANNEL);
+    vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 1 });
+    vi.mocked(fetchCatalog).mockReset().mockResolvedValue([mockResource]);
+    vi.mocked(fetchResourceMeta).mockResolvedValue({ ...mockResource, publisherWallet: "GABC", createdAt: "2026-01-01T00:00:00Z" });
+  });
+  afterEach(() => {
+    otherTab.close();
+    act(() => clearSession());
+  });
+
+  it("shows a confirmed edit when a refresh overlaps the update (#375)", async () => {
+    const user = userEvent.setup();
+    const borealis = (price: string) => resource({ id: "2", title: "Borealis", price });
+    const card = (name: string) => screen.findByRole("article", { name });
+    setSession({ token: "token", expiresAt: Date.now() + 60_000 });
+    vi.mocked(fetchCatalog).mockResolvedValue([mockResource, borealis("1.00")]);
+    render(<App />);
+    await card("Borealis");
+
+    await user.click(screen.getByRole("button", { name: "Dashboard" }));
+    await user.click(await screen.findByRole("button", { name: "edit price" }));
+    await user.click(await screen.findByRole("button", { name: "start update" }));
+
+    // One refresh completes while the update is in flight...
+    vi.mocked(fetchCatalog).mockResolvedValueOnce([mockResource, borealis("2.00")]);
+    otherTab.postMessage("published");
+    await waitFor(() => expect(fetchCatalog).toHaveBeenCalledTimes(2));
+    // ...and another is requested before, but answered after, the confirmation.
+    let settle!: (rows: unknown[]) => void;
+    vi.mocked(fetchCatalog).mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
+    otherTab.postMessage("published");
+    await waitFor(() => expect(settle).toBeDefined());
+    await act(async () => creator.confirmPrice("9.00"));
+    await user.click(screen.getByRole("button", { name: "Catalog" }));
+    expect(await card("Atlas of Stellar Networks")).toHaveTextContent("9.00 USDC");
+    expect(await card("Borealis")).toHaveTextContent("2.00 USDC");
+
+    await act(async () => settle([mockResource, borealis("3.00")]));
+    expect(await card("Atlas of Stellar Networks")).toHaveTextContent("9.00 USDC");
+    expect(await card("Borealis")).toHaveTextContent("3.00 USDC");
+
+    // A refresh requested after the confirmation is authoritative again.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    vi.mocked(fetchCatalog).mockResolvedValueOnce([resource({ price: "12.00" }), borealis("3.00")]);
+    otherTab.postMessage("published");
+    await waitFor(async () => expect(await card("Atlas of Stellar Networks")).toHaveTextContent("12.00 USDC"));
+  });
+
+  it("announces a publish to other tabs (#374)", async () => {
+    const received = vi.fn();
+    otherTab.onmessage = (event: MessageEvent) => received(event.data);
+    setSession({ token: "token", expiresAt: Date.now() + 60_000 });
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await userEvent.click(await screen.findByRole("button", { name: "finish publish" }));
+    await waitFor(() => expect(received).toHaveBeenCalledExactlyOnceWith("published"));
+  });
+
+  it("receives another tab's listing while keeping its filters (#374)", async () => {
+    render(<App />);
+    const search = await screen.findByLabelText("Search resources");
+    await userEvent.type(search, "atlas");
+    await waitFor(() => expect(fetchCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ search: "atlas" }), expect.anything()));
+
+    vi.mocked(fetchCatalog).mockClear().mockResolvedValue([mockResource, resource({ id: "2", title: "New Atlas" })]);
+    otherTab.postMessage("published");
+    expect(await screen.findByText("New Atlas")).toBeInTheDocument();
+    expect(fetchCatalog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ search: "atlas" }), expect.anything());
+    expect(search).toHaveValue("atlas");
+  });
+
+  it("focuses the search field when the dialog's card was removed by a refresh (#373)", async () => {
+    render(<App />);
+    const trigger = await screen.findByRole("button", { name: /open preview/i });
+    await userEvent.click(trigger);
+    await screen.findByRole("dialog");
+
+    vi.mocked(fetchCatalog).mockResolvedValue([resource({ id: "2", title: "Borealis" })]);
+    otherTab.postMessage("published");
+    await waitFor(() => expect(trigger).not.toBeInTheDocument());
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Search resources")).toHaveFocus();
+  });
+
+  it("returns focus to a card that is still there (#373)", async () => {
+    render(<App />);
+    const trigger = await screen.findByRole("button", { name: /open preview/i });
+    await userEvent.click(trigger);
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+  });
+});
+
+describe("App navigation announcements (#372)", () => {
+  beforeEach(() => {
+    vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 1 });
+    vi.mocked(fetchCatalog).mockReset().mockResolvedValue([mockResource]);
+  });
+
+  const expectActive = (item: string, section: string) => {
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    const current = within(nav).getAllByRole("button").filter((b) => b.getAttribute("aria-current") === "page");
+    expect(current).toEqual([within(nav).getByRole("button", { name: item })]);
+    expect(screen.getByText(`Current section: ${section}`)).toHaveAttribute("aria-live", "polite");
+  };
+
+  it("announces the active section on desktop for pointer, keyboard and shortcut", async () => {
+    render(<App />);
+    expectActive("Catalog", "Resource Catalog");
+    await userEvent.click(screen.getByRole("button", { name: "Purchases" }));
+    expectActive("Purchases", "My Purchases");
+    screen.getByRole("button", { name: "Agent" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expectActive("Agent", "AI Agent");
+    expect(screen.getByRole("button", { name: "Agent" })).toHaveFocus();
+    await userEvent.keyboard("1");
+    expectActive("Catalog", "Resource Catalog");
+  });
+
+  it.each(["pointer", "keyboard"])("announces it from the mobile menu and returns focus to the toggle (%s)", async (how) => {
+    render(<App />);
+    const toggle = screen.getByRole("button", { name: "Toggle menu" });
+    await userEvent.click(toggle);
+    const item = screen.getByRole("button", { name: "Purchases" });
+    if (how === "pointer") await userEvent.click(item);
+    else {
+      item.focus();
+      await userEvent.keyboard("{Enter}");
+    }
+    expectActive("Purchases", "My Purchases");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
   });
 });
