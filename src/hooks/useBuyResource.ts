@@ -34,6 +34,8 @@ export function useBuyResource(address: string | null): BuyState {
   const [errorCode, setErrorCode] = useState<string | null>(null);
   // Guards against overlapping clicks resolving out of order.
   const inFlight = useRef(false);
+  // Identifies the current purchase; changes when it is abandoned (reset or unmount).
+  const runRef = useRef(0);
 
   const buy = useCallback(
     async (accessUrl: string) => {
@@ -47,6 +49,7 @@ export function useBuyResource(address: string | null): BuyState {
       }
 
       inFlight.current = true;
+      const run = ++runRef.current;
       setStatus("paying");
       setError(null);
       setErrorCode(null);
@@ -59,9 +62,15 @@ export function useBuyResource(address: string | null): BuyState {
         if (mismatch) throw new PurchaseError(mismatch);
 
         const purchase = await purchaseResource(accessUrl, address);
+        if (run !== runRef.current) {
+          // Nothing will render this result, so no effect cleanup will release it.
+          if (purchase.download) URL.revokeObjectURL(purchase.download.objectUrl);
+          return;
+        }
         setResult(purchase);
         setStatus("success");
       } catch (err) {
+        if (run !== runRef.current) return;
         setError(
           err instanceof Error
             ? err.message
@@ -74,19 +83,22 @@ export function useBuyResource(address: string | null): BuyState {
         );
         setStatus("error");
       } finally {
-        inFlight.current = false;
+        if (run === runRef.current) inFlight.current = false;
       }
     },
     [address],
   );
 
   const reset = useCallback(() => {
+    runRef.current += 1;
     inFlight.current = false;
     setStatus("idle");
     setResult(null);
     setError(null);
     setErrorCode(null);
   }, []);
+
+  useEffect(() => () => { runRef.current += 1; }, []);
 
   // Revoke object URLs when the result changes or the component unmounts to avoid blob leaks.
   useEffect(() => {
