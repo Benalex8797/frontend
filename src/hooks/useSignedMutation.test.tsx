@@ -174,7 +174,10 @@ describe("useSignedMutation", () => {
       expect(result.current.status).toBe("error");
     });
 
-    expect(result.current.error).toBe("entropy source unavailable");
+    expect(result.current.error).toBe(
+      "Could not prepare the transaction: entropy source unavailable. Check your connection and try again.",
+    );
+    expect(result.current.failedStage).toBe("prepare");
     expect(result.current.result).toBeNull();
     expect(prepare).not.toHaveBeenCalled();
     expect(mockedSignWithFreighter).not.toHaveBeenCalled();
@@ -384,7 +387,9 @@ describe("useSignedMutation", () => {
           const submit = vi.fn().mockResolvedValue({ hash: "tx-hash" });
           return { prepare, submit };
         },
-        expectedMessage: "prepare failed",
+        expectedStage: "prepare",
+        expectedMessage:
+          "Could not prepare the transaction: prepare failed. Check your connection and try again.",
       },
       {
         name: "signing rejects",
@@ -396,7 +401,9 @@ describe("useSignedMutation", () => {
           );
           return { prepare, submit };
         },
-        expectedMessage: "signing failed",
+        expectedStage: "sign",
+        expectedMessage:
+          "Wallet approval did not complete: signing failed. Open Freighter, approve the signature request, and try again.",
       },
       {
         name: "submit rejects",
@@ -406,9 +413,11 @@ describe("useSignedMutation", () => {
           mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
           return { prepare, submit };
         },
-        expectedMessage: "submit failed",
+        expectedStage: "submit",
+        expectedMessage:
+          "The transaction could not be submitted or confirmed: submit failed. Check your wallet activity before retrying.",
       },
-    ])("sets error state when $name", async ({ setup, expectedMessage }) => {
+    ])("sets error state when $name", async ({ setup, expectedStage, expectedMessage }) => {
       const { prepare, submit } = setup();
 
       const { result } = renderHook(() =>
@@ -423,22 +432,23 @@ describe("useSignedMutation", () => {
         expect(result.current.status).toBe("error");
       });
 
+      expect(result.current.failedStage).toBe(expectedStage);
       expect(result.current.error).toBe(expectedMessage);
       expect(result.current.result).toBeNull();
 
-      if (expectedMessage === "prepare failed") {
+      if (expectedMessage.startsWith("Could not prepare")) {
         expect(mockedCheckNetwork).not.toHaveBeenCalled();
         expect(mockedSignWithFreighter).not.toHaveBeenCalled();
         expect(submit).not.toHaveBeenCalled();
       }
 
-      if (expectedMessage === "signing failed") {
+      if (expectedMessage.startsWith("Wallet approval")) {
         expect(prepare).toHaveBeenCalledTimes(1);
         expect(mockedSignWithFreighter).toHaveBeenCalledTimes(1);
         expect(submit).not.toHaveBeenCalled();
       }
 
-      if (expectedMessage === "submit failed") {
+      if (expectedMessage.startsWith("The transaction could not be submitted")) {
         expect(prepare).toHaveBeenCalledTimes(1);
         expect(mockedSignWithFreighter).toHaveBeenCalledTimes(1);
         expect(submit).toHaveBeenCalledTimes(1);

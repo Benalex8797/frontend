@@ -6,6 +6,20 @@ import { newIdempotencyKey } from "../lib/idempotency.js";
 
 type Status = "idle" | "preparing" | "signing" | "submitting" | "pending" | "confirmed" | "error";
 
+export type FailedStage = "prepare" | "sign" | "submit";
+
+function stageRecoveryMessage(stage: FailedStage, err: unknown): string {
+  const detail = err instanceof Error && err.message.trim() ? `: ${err.message}` : "";
+  switch (stage) {
+    case "prepare":
+      return `Could not prepare the transaction${detail}. Check your connection and try again.`;
+    case "sign":
+      return `Wallet approval did not complete${detail}. Open Freighter, approve the signature request, and try again.`;
+    case "submit":
+      return `The transaction could not be submitted or confirmed${detail}. Check your wallet activity before retrying.`;
+  }
+}
+
 interface PrepareResult {
   unsignedXdr: string;
   networkPassphrase: string;
@@ -63,6 +77,7 @@ export function useSignedMutation<TParams, TResult>(
   const [status, setStatus] = useState<Status>("idle");
   const [result, setResult] = useState<TResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [failedStage, setFailedStage] = useState<FailedStage | null>(null);
   const [networkWarning, setNetworkWarning] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
@@ -73,9 +88,11 @@ export function useSignedMutation<TParams, TResult>(
     inFlightRef.current = true;
 
     setError(null);
+    setFailedStage(null);
     setNetworkWarning(null);
     setResult(null);
 
+    let stage: FailedStage = "prepare";
     try {
       // One idempotency key per logical operation, reused across prepare/submit retries
       const idempotencyKey = newIdempotencyKey();
@@ -93,10 +110,12 @@ export function useSignedMutation<TParams, TResult>(
       }
 
       // Step 2 — ask Freighter (or any SEP-43 wallet) to sign
+      stage = "sign";
       setStatus("signing");
       const signedXdr = await signWithFreighter(unsignedXdr, networkPassphrase);
 
       // Step 3 — submit signed XDR and sync DB
+      stage = "submit";
       setStatus("submitting");
       let updated: TResult;
       try {
@@ -125,16 +144,13 @@ export function useSignedMutation<TParams, TResult>(
       setResult(updated);
       setStatus("confirmed");
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not complete the operation. Check your wallet connection and try again.",
-      );
+      setFailedStage(stage);
+      setError(stageRecoveryMessage(stage, err));
       setStatus("error");
     } finally {
       inFlightRef.current = false;
     }
   }
 
-  return { status, result, error, networkWarning, execute };
+  return { status, result, error, failedStage, networkWarning, execute };
 }
