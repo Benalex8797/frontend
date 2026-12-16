@@ -138,3 +138,160 @@ describe("purchaseResource (#219)", () => {
     expect(expectedNetworkPassphrase()).toContain("Test");
   });
 });
+
+describe("purchaseResource price conflicts (#351)", () => {
+  beforeEach(() => {
+    paidFetch.mockReset();
+    vi.mocked(isConnected).mockReset();
+    vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
+  });
+
+  it("refreshes the listing and surfaces the updated amount on a 409 conflict", async () => {
+    paidFetch.mockResolvedValue(
+      response(
+        { error: "price changed", currentAmount: "0.75", currency: "USDC" },
+        { ok: false, status: 409 },
+      ),
+    );
+    const onPriceConflict = vi.fn();
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER", {
+      onPriceConflict,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.status).toBe(409);
+    expect(onPriceConflict).toHaveBeenCalledTimes(1);
+    expect(onPriceConflict.mock.calls[0][0]).toMatchObject({ amount: "0.75" });
+    // Only the single paid attempt happened; no second wallet prompt.
+    expect(paidFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires confirmation of the updated amount before another wallet prompt", async () => {
+    paidFetch.mockResolvedValueOnce(
+      response(
+        { error: "price changed", currentAmount: "0.75", currency: "USDC" },
+        { ok: false, status: 409 },
+      ),
+    );
+    const onPriceConflict = vi.fn();
+
+    await purchaseResource("https://api/resources/r1", "GBUYER", {
+      onPriceConflict,
+    }).catch(() => undefined);
+
+    expect(paidFetch).toHaveBeenCalledTimes(1);
+    expect(onPriceConflict).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("purchaseResource quote verification (#353)", () => {
+  beforeEach(() => {
+    paidFetch.mockReset();
+    vi.mocked(isConnected).mockReset();
+    vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
+  });
+
+  it("proceeds when the quoted amount matches the current listing", async () => {
+    paidFetch.mockResolvedValue(response({ url: "https://example.com/data" }));
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER", {
+      expectedAmount: "0.50",
+      currentAmount: "0.50",
+    });
+
+    expect(result.url).toBe("https://example.com/data");
+    expect(paidFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a price-changed error when the quoted amount differs", async () => {
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER", {
+      expectedAmount: "0.50",
+      currentAmount: "0.75",
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.code).toBe("PRICE_CHANGED");
+    expect(paidFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("purchaseResource malformed error payloads (#354)", () => {
+  beforeEach(() => {
+    paidFetch.mockReset();
+    vi.mocked(isConnected).mockReset();
+    vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
+  });
+
+  it("handles object-valued errors predictably", async () => {
+    paidFetch.mockResolvedValue(
+      response({ error: { code: "E_QUOTA", detail: "limit reached" } }, { ok: false, status: 402 }),
+    );
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.status).toBe(402);
+    expect(typeof err.message).toBe("string");
+    expect(err.message.length).toBeGreaterThan(0);
+  });
+
+  it("handles empty bodies with status-specific fallback guidance", async () => {
+    paidFetch.mockResolvedValue(
+      response(undefined, { ok: false, status: 503 }),
+    );
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.status).toBe(503);
+    expect(err.message).toMatch(/unavailable|try again/i);
+  });
+
+  it("handles invalid JSON with status-specific fallback guidance", async () => {
+    const bad = {
+      ok: false,
+      status: 402,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: () => Promise.reject(new SyntaxError("Unexpected token")),
+      blob: () => Promise.resolve(new Blob(["not json"])),
+    } as unknown as Response;
+    paidFetch.mockResolvedValue(bad);
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.status).toBe(402);
+    expect(err.message).toMatch(/payment|funds/i);
+  });
+
+  it("provides status-specific fallback guidance for 409 conflicts", async () => {
+    paidFetch.mockResolvedValue(
+      response(undefined, { ok: false, status: 409 }),
+    );
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.status).toBe(409);
+    expect(err.message).toMatch(/price|changed|refresh/i);
+  });
+});
+
+describe("purchaseResource receipt access (#355)", () => {
+  beforeEach(() => {
+    paidFetch.mockReset();
+    vi.mocked(isConnected).mockReset();
+    vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
+  });
+
+  it("exposes the receipt ID on the PurchaseResult when supplied", async () => {
+    paidFetch.mockResolvedValue(
+      response({ url: "https://example.com/data", receiptId: "rcpt_123" }),
+    );
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.receiptId).toBe("rcpt_123");
+  });
+});
