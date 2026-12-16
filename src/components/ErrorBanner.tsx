@@ -5,6 +5,8 @@ import "../i18n/config.js";
 interface Props {
   message: string;
   hint?: string;
+  /** Rate-limit wait (ms) from a `Retry-After` header; rendered as localized timing. */
+  retryAfterMs?: number;
   onRetry?: () => void;
 }
 
@@ -12,8 +14,15 @@ interface Props {
  * Full-width error banner with an optional retry button.
  * Used wherever an async fetch fails.
  */
-export function ErrorBanner({ message, hint, onRetry }: Props) {
+export function ErrorBanner({ message, hint, retryAfterMs, onRetry }: Props) {
   const { t } = useTranslation();
+
+  const retryAfterText =
+    retryAfterMs != null && retryAfterMs > 0
+      ? retryAfterMs < 60_000
+        ? t("errors.retry_after_seconds", { count: Math.ceil(retryAfterMs / 1000) })
+        : t("errors.retry_after_minutes", { count: Math.ceil(retryAfterMs / 60_000) })
+      : null;
 
   return (
     <div
@@ -38,6 +47,10 @@ export function ErrorBanner({ message, hint, onRetry }: Props) {
       </svg>
 
       <p className="text-sm font-medium text-danger">{message}</p>
+
+      {retryAfterText && (
+        <p className="text-xs text-danger" role="status">{retryAfterText}</p>
+      )}
 
       {hint && (
         <p className="text-xs text-danger">{hint}</p>

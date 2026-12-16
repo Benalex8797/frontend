@@ -23,4 +23,14 @@ describe("ErrorBanner", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
   });
+
+  it("shows localized retry timing for a short rate-limit wait", () => {
+    render(<ErrorBanner message="Too many requests" retryAfterMs={45_000} />);
+    expect(screen.getByText("Try again in 45s")).toBeInTheDocument();
+  });
+
+  it("shows the wait in minutes when it is longer than a minute", () => {
+    render(<ErrorBanner message="Slow down" retryAfterMs={120_000} />);
+    expect(screen.getByText("Try again in 2 min")).toBeInTheDocument();
+  });
 });

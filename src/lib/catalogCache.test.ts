@@ -36,6 +36,25 @@ describe("fetchCatalogWithCache", () => {
     expect(result.syncedAt).toBeInstanceOf(Date);
   });
 
+  it("only activates the offline fallback for transport failures, not caller cancellation", async () => {
+    const cancellation = new Error("caller navigated away");
+    vi.mocked(fetchCatalog)
+      .mockResolvedValueOnce([{ id: "1", title: "A" }]) // seed the cache
+      .mockRejectedValueOnce(new ApiError("Network down", "unreachable"))
+      .mockRejectedValueOnce(cancellation);
+
+    // Seed the cache.
+    await fetchCatalogWithCache();
+
+    // A transport failure falls back to the cache and marks it stale.
+    const stale = await fetchCatalogWithCache();
+    expect(stale.stale).toBe(true);
+    expect(stale.data).toEqual([{ id: "1", title: "A" }]);
+
+    // A caller cancellation is rethrown untouched — the cache must not mask it.
+    await expect(fetchCatalogWithCache()).rejects.toBe(cancellation);
+  });
+
   it("rethrows when there is no cache and the network fails", async () => {
     vi.mocked(fetchCatalog).mockRejectedValue(new ApiError("Network down", "unreachable"));
 

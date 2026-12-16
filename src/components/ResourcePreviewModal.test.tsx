@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ResourcePreviewModal } from "./ResourcePreviewModal.js";
 import { fetchResourceMeta } from "../api/resources.js";
+import { ApiError } from "../api/http.js";
 
 vi.mock("../api/resources.js", () => ({
   fetchResourceMeta: vi.fn(),
@@ -273,5 +274,53 @@ describe("ResourcePreviewModal", () => {
     const secondImg = await screen.findByRole("img", { name: /thumbnail/i });
     expect(secondImg).toHaveAttribute("src", "https://cdn.example.com/second.png");
     expect(secondImg).toHaveClass("opacity-0");
+  });
+
+  it("shows the removed-listing recovery state on a not-found metadata response", async () => {
+    vi.mocked(fetchResourceMeta).mockRejectedValueOnce(new ApiError("Not found", "http", 404));
+    const onReturnToCatalog = vi.fn();
+
+    render(
+      <ResourcePreviewModal
+        resourceId="res-1"
+        onClose={mockOnClose}
+        onCopyUrl={mockOnCopyUrl}
+        onReturnToCatalog={onReturnToCatalog}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("This listing is no longer available")).toBeInTheDocument();
+    });
+    expect(screen.getByText("It may have been removed by its publisher.")).toBeInTheDocument();
+    // Retrying a removed listing is pointless, so the generic error is not offered.
+    expect(screen.queryByRole("button", { name: /try again/i })).not.toBeInTheDocument();
+
+    // The recovery action returns to the (refreshed) catalog.
+    await userEvent.click(screen.getByRole("button", { name: /browse the catalog/i }));
+    expect(onReturnToCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a gone (410) listing as removed as well", async () => {
+    vi.mocked(fetchResourceMeta).mockRejectedValueOnce(new ApiError("Gone", "http", 410));
+
+    render(
+      <ResourcePreviewModal resourceId="res-1" onClose={mockOnClose} onCopyUrl={mockOnCopyUrl} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("This listing is no longer available")).toBeInTheDocument();
+    });
+  });
+
+  it("falls back to closing when no catalog handler is provided", async () => {
+    vi.mocked(fetchResourceMeta).mockRejectedValueOnce(new ApiError("Not found", "http", 404));
+
+    render(
+      <ResourcePreviewModal resourceId="res-1" onClose={mockOnClose} onCopyUrl={mockOnCopyUrl} />,
+    );
+
+    await userEvent.click(await screen.findByRole("button", { name: /browse the catalog/i }));
+    expect(mockOnClose).toHaveBeenCalledTimes(1);
   });
 });

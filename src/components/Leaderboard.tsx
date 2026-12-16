@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { retryAfterMsFrom } from "../api/http.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { fetchLeaderboard, type LeaderboardEntry } from "../api/resources.js";
 import { ExplorerLink } from "./ExplorerLink.js";
@@ -31,6 +32,7 @@ export function Leaderboard() {
     status,
     data: entries,
     error,
+    errorObject,
     retry,
   } = useAsync<LeaderboardEntry[]>((signal) => fetchLeaderboard(signal), []);
 
@@ -71,7 +73,7 @@ export function Leaderboard() {
       <>
         {header}
         <div aria-live="assertive">
-          <ErrorBanner message={error ?? t("leaderboard.load_failed")} onRetry={retry} />
+          <ErrorBanner message={error ?? t("leaderboard.load_failed")} retryAfterMs={retryAfterMsFrom(errorObject)} onRetry={retry} />
         </div>
       </>
     );

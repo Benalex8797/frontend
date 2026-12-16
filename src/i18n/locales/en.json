@@ -167,6 +167,8 @@
     "validation_hint": "Review the highlighted fields and correct any errors.",
     "retry": "Retry",
     "try_again": "Try again",
+    "retry_after_seconds": "Try again in {{count}}s",
+    "retry_after_minutes": "Try again in {{count}} min",
     "dismiss": "Dismiss",
     "details": "Show details",
     "hide_details": "Hide details"

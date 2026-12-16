@@ -18,6 +18,7 @@ import { useWalletConnection } from "./hooks/useWalletConnection.js";
 import { useKeyboardShortcuts, type ShortcutMap } from "./hooks/useKeyboardShortcuts.js";
 import { fetchRegistryStatus } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
+import { retryAfterMsFrom } from "./api/http.js";
 import { lowestPrice, priceOf, sameFilters } from "./lib/catalog.js";
 import { buildPreviewLink, readPreviewId, syncPreviewId } from "./lib/previewLink.js";
 import { loadLocale } from "./i18n/config.js";
@@ -193,6 +194,7 @@ export default function App() {
     status: resourcesStatus,
     data: rawResources,
     error: resourcesError,
+    errorObject: resourcesErrorObject,
     retry: retryResources,
     stale: catalogStale,
     syncedAt: catalogSyncedAt,
@@ -568,7 +570,7 @@ export default function App() {
   const renderCatalogBody = () => {
     if (isFirstLoad) return <ResourceGridSkeleton count={6} />;
     if (resourcesStatus === "error" && !refreshFailed) {
-      return <ErrorBanner message={resourcesError ?? t("errors.generic_description")} onRetry={retryResources} />;
+      return <ErrorBanner message={resourcesError ?? t("errors.generic_description")} retryAfterMs={retryAfterMsFrom(resourcesErrorObject)} onRetry={retryResources} />;
     }
     if (resources.length === 0 && resourcesStatus === "success") {
       return filtersActive ? (
@@ -749,6 +751,7 @@ export default function App() {
           <ResourcePreviewModal resourceId={activeModal.resourceId}
             onClose={closeModal} onCopyUrl={(url) => void handleCopyUrl(url)}
             onCopyLink={() => void handleCopyUrl(buildPreviewLink(activeModal.resourceId), t("preview.link_copied"))}
+            onReturnToCatalog={() => { closeModal(); retryResources(); }}
             onBuy={(meta) => setActiveModal({
               kind: "buy",
               // A shared link can point at a listing outside the loaded catalog.

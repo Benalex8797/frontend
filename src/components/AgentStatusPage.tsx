@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { fetchAgentStatus, type AgentActivity } from "../api/agent.js";
+import { retryAfterMsFrom } from "../api/http.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { ErrorBanner } from "./ErrorBanner.js";
 import { ExplorerLink } from "./ExplorerLink.js";
@@ -26,7 +27,7 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  */
 export function AgentStatusPage() {
   const { t } = useTranslation();
-  const { status, data, error, retry } = useAsync((signal) => fetchAgentStatus(signal), []);
+  const { status, data, error, errorObject, retry } = useAsync((signal) => fetchAgentStatus(signal), []);
 
   // ── Loading ───────────────────────────────────────────────────────────────
   if (!data && (status === "idle" || status === "loading")) {
@@ -47,7 +48,7 @@ export function AgentStatusPage() {
 
   // ── Error ─────────────────────────────────────────────────────────────────
   if (status === "error") {
-    return <ErrorBanner message={error ?? t("agent.error")} onRetry={retry} />;
+    return <ErrorBanner message={error ?? t("agent.error")} retryAfterMs={retryAfterMsFrom(errorObject)} onRetry={retry} />;
   }
 
   if (!data) return null;

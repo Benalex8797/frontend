@@ -31,13 +31,40 @@ export type ApiErrorKind = "unreachable" | "misconfigured" | "http";
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
   readonly status?: number;
+  /**
+   * Milliseconds the client should wait before retrying, when the server sent
+   * a rate-limit `Retry-After` header. Undefined when the header is absent.
+   */
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, kind: ApiErrorKind, status?: number) {
+  constructor(message: string, kind: ApiErrorKind, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = "ApiError";
     this.kind = kind;
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+/**
+ * Parse a `Retry-After` header into a wait time in milliseconds.
+ *
+ * RFC 9110 allows either a non-negative number of seconds (delta-seconds,
+ * e.g. "120") or an HTTP-date (e.g. "Wed, 21 Oct 2015 07:28:00 GMT"). A date
+ * is normalized to the remaining time relative to `now`. An absent or
+ * malformed header yields null.
+ */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | null {
+  const header = value?.trim();
+  if (!header) return null;
+  if (/^\d+$/.test(header)) return Number(header) * 1000;
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/** Retry wait (ms) carried by a rate-limited ApiError, for the UI to localize. */
+export function retryAfterMsFrom(err: unknown): number | undefined {
+  return err instanceof ApiError ? err.retryAfterMs : undefined;
 }
 
 const UNREACHABLE_STATUSES = new Set([502, 503, 504]);
@@ -102,36 +129,92 @@ function withAuth(init?: RequestInit): RequestInit | undefined {
   return { ...init, headers };
 }
 
-/** How long a request may wait for a response before it is treated as unreachable. */
+/** How long a request may take — from its start until its body is fully read. */
 export const REQUEST_TIMEOUT_MS = 15_000;
 
 /**
+ * Re-issue `res` with its body wrapped so the request deadline covers reading
+ * the body, not just receiving the headers. A server that sends headers and
+ * then stalls the body would otherwise leave `res.json()` pending forever.
+ *
+ * When the deadline elapses the underlying body is cancelled — releasing the
+ * connection — and the read fails with the retry-guidance "unreachable" error.
+ */
+function withBodyDeadline(res: Response, deadlineAt: number): Response {
+  if (!res.body) return res;
+  const reader = res.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(unreachable()), Math.max(0, deadlineAt - Date.now()));
+          }),
+        ]);
+        if (chunk.done) controller.close();
+        else controller.enqueue(chunk.value);
+      } catch (err) {
+        // Release the stream so a stalled transfer does not hold the connection.
+        controller.error(err);
+        void reader.cancel().catch(() => {});
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
+/**
  * fetch() that turns network failures (backend down, DNS, CORS) and requests
- * that exceed REQUEST_TIMEOUT_MS into an "unreachable" ApiError, so the UI's
- * retry path applies. Caller-initiated abort errors are rethrown untouched so
- * callers can ignore them.
+ * that exceed REQUEST_TIMEOUT_MS — while waiting for headers *or* while reading
+ * the body — into an "unreachable" ApiError, so the UI's retry path applies.
+ * Caller-initiated cancellation is rethrown untouched so callers can ignore it
+ * and it never triggers the offline fallback.
  */
 export async function networkFetch(url: string, init?: RequestInit): Promise<Response> {
   // `init` (including any signed request body) is forwarded to fetch unchanged.
+  const startedAt = Date.now();
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    controller.abort();
+    // Abort with the retry-guidance error so a body still streaming when the
+    // deadline passes fails as "unreachable" instead of hanging.
+    controller.abort(unreachable());
   }, REQUEST_TIMEOUT_MS);
   const callerSignal = init?.signal;
-  const forwardAbort = () => controller.abort();
-  if (callerSignal?.aborted) controller.abort();
+  // Forward the caller's own abort reason so a cancellation surfaces as the
+  // exact error the caller supplied — a custom reason, not a generic AbortError.
+  const forwardAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) controller.abort(callerSignal.reason);
   else callerSignal?.addEventListener("abort", forwardAbort);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError" && !timedOut) throw err;
-    throw unreachable();
-  } finally {
+  const detach = () => {
     clearTimeout(timer);
     callerSignal?.removeEventListener("abort", forwardAbort);
+  };
+
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    detach();
+    // A caller-initiated abort is a cancellation, not a connectivity failure,
+    // whatever reason it carries (the default AbortError or a custom value).
+    // Classify it by the signal's state rather than the error's shape so a
+    // custom reason is never mistaken for an unreachable backend.
+    if (callerSignal?.aborted) throw callerSignal.reason ?? err;
+    if (err instanceof DOMException && err.name === "AbortError" && !timedOut) throw err;
+    throw unreachable();
   }
+  // Headers arrived; the remaining request budget now bounds reading the body.
+  detach();
+  return withBodyDeadline(res, startedAt + REQUEST_TIMEOUT_MS);
 }
 
 /**
@@ -182,7 +265,13 @@ export async function ensureOk(res: Response, fallback: string): Promise<void> {
     }
   }
   const message = await readErrorMessage(res);
-  throw new ApiError(message ?? `${fallback} (HTTP ${res.status})`, "http", res.status);
+  throw new ApiError(
+    message ?? `${fallback} (HTTP ${res.status})`,
+    "http",
+    res.status,
+    // Carry a rate-limit `Retry-After` (if any) so the UI can show the wait.
+    parseRetryAfter(res.headers.get("retry-after")) ?? undefined,
+  );
 }
 
 /** Shape check applied to a parsed body before it reaches the UI. */
@@ -207,7 +296,10 @@ export async function readJson<T>(res: Response, fallback: string, isValid?: Val
   let body: unknown;
   try {
     body = await res.json();
-  } catch {
+  } catch (err) {
+    // A deadline that fires while reading the body is a connectivity failure —
+    // keep its retry guidance instead of reporting a misconfigured API.
+    if (err instanceof ApiError) throw err;
     throw misconfigured(res.status);
   }
   if (isValid && !isValid(body)) {

@@ -202,6 +202,8 @@
     "validation_hint": "Revise los campos resaltados y corrija los errores.",
     "retry": "Reintentar",
     "try_again": "Intentar de nuevo",
+    "retry_after_seconds": "Vuelve a intentarlo en {{count}} s",
+    "retry_after_minutes": "Vuelve a intentarlo en {{count}} min",
     "dismiss": "Descartar",
     "details": "Mostrar detalles",
     "hide_details": "Ocultar detalles"

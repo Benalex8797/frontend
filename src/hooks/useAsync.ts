@@ -6,6 +6,8 @@ export interface AsyncState<T> {
   status: AsyncStatus;
   data: T | null;
   error: string | null;
+  /** The raw rejection, so callers can read structured fields (e.g. ApiError.retryAfterMs). */
+  errorObject: unknown;
   /** Re-run the async function manually (e.g. on a retry button). */
   retry: () => void;
 }
@@ -25,6 +27,7 @@ export function useAsync<T>(
   const [status, setStatus] = useState<AsyncStatus>("idle");
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorObject, setErrorObject] = useState<unknown>(null);
   const controllerRef = useRef<AbortController | null>(null);
 
   const run = useCallback(() => {
@@ -33,6 +36,7 @@ export function useAsync<T>(
     controllerRef.current = controller;
     setStatus("loading");
     setError(null);
+    setErrorObject(null);
 
     fn(controller.signal)
       .then((result) => {
@@ -43,6 +47,7 @@ export function useAsync<T>(
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
+        setErrorObject(err);
         const message =
           err instanceof Error
             ? err.message
@@ -69,5 +74,5 @@ export function useAsync<T>(
     run();
   }, [run]);
 
-  return { status, data, error, retry };
+  return { status, data, error, errorObject, retry };
 }

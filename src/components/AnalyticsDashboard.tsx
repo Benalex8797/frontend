@@ -1,6 +1,7 @@
 import React, { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAnalytics } from "../hooks/useAnalytics.js";
+import { retryAfterMsFrom } from "../api/http.js";
 import type { RecentPayment, ResourceStat } from "../api/analytics.js";
 import { ErrorBanner } from "./ErrorBanner.js";
 import { StatusTag, formatPrice, shortAddress } from "./ResourceCard.js";
@@ -18,13 +19,13 @@ const earnedOf = (r: ResourceStat) => {
 
 export function AnalyticsDashboard({ apiKey }: Props) {
   const { t } = useTranslation();
-  const { data, loading, error, retry } = useAnalytics(apiKey);
+  const { data, loading, error, errorObject, retry } = useAnalytics(apiKey);
 
   const sorted = useMemo(() => [...(data?.resources ?? [])].sort((a, b) => earnedOf(b) - earnedOf(a)), [data]);
 
   if (loading && !data) return <AnalyticsSkeleton />;
 
-  if (error) return <ErrorBanner message={error} onRetry={retry} />;
+  if (error) return <ErrorBanner message={error} retryAfterMs={retryAfterMsFrom(errorObject)} onRetry={retry} />;
 
   if (!data) return null;
 

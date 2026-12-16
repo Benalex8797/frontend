@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchResourceMeta, type ResourceMeta } from "../api/resources.js";
-import { ApiError } from "../api/http.js";
+import { ApiError, retryAfterMsFrom } from "../api/http.js";
 import { restoreFocus } from "../lib/restoreFocus.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { ErrorBanner } from "./ErrorBanner.js";
@@ -15,6 +15,11 @@ interface ResourcePreviewModalProps {
   onBuy?: (resource: ResourceMeta) => void;
   /** Copy a shareable link to this preview. */
   onCopyLink?: () => void;
+  /**
+   * Leave a removed listing and return to the catalog, refreshed so the
+   * removed row is gone. Falls back to `onClose` when not provided.
+   */
+  onReturnToCatalog?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,11 +111,12 @@ export function ResourcePreviewModal({
   onCopyUrl,
   onBuy,
   onCopyLink,
+  onReturnToCatalog,
 }: ResourcePreviewModalProps) {
   const { t } = useTranslation();
   // Fetch is initiated only when the modal mounts (i.e. when it opens), so
   // content is loaded on-demand, not before the modal is rendered (#310).
-  const { status, data, error, retry } = useAsync(
+  const { status, data, error, errorObject, retry } = useAsync(
     async (signal): Promise<ResourceMeta | null> => {
       try {
         return await fetchResourceMeta(resourceId, signal);
@@ -241,6 +247,7 @@ export function ResourcePreviewModal({
               message={
                 error ?? "Could not load this resource preview. Check your connection and try again."
               }
+              retryAfterMs={retryAfterMsFrom(errorObject)}
               onRetry={retry}
             />
           )}
@@ -249,7 +256,11 @@ export function ResourcePreviewModal({
             <div className="synapse-empty" role="alert">
               <p className="synapse-empty__title">{t("preview.removed_title")}</p>
               <p className="synapse-empty__body">{t("preview.removed_body")}</p>
-              <button type="button" onClick={onClose} className="synapse-btn synapse-btn--primary">
+              <button
+                type="button"
+                onClick={onReturnToCatalog ?? onClose}
+                className="synapse-btn synapse-btn--primary"
+              >
                 {t("preview.back_to_catalog")}
               </button>
             </div>

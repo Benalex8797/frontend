@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { retryAfterMsFrom } from "../api/http.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { ErrorBanner } from "./ErrorBanner.js";
 import { ResourceGridSkeleton } from "./ResourceCardSkeleton.js";
@@ -39,7 +40,7 @@ const needsRegistration = (r: DashboardResource) =>
  */
 export function CreatorDashboard({ apiKey, onEditPrice, onTransferOwnership, onRegister }: Props) {
   const { t } = useTranslation();
-  const { status, data, error, retry } = useAsync<DashboardResource[]>(
+  const { status, data, error, errorObject, retry } = useAsync<DashboardResource[]>(
     () => fetchMyResources<DashboardResource>(apiKey),
     [apiKey],
   );
@@ -58,7 +59,7 @@ export function CreatorDashboard({ apiKey, onEditPrice, onTransferOwnership, onR
   if (isLoading) return <ResourceGridSkeleton count={6} />;
 
   if (status === "error") {
-    return <ErrorBanner message={error ?? t("creator.error")} onRetry={retry} />;
+    return <ErrorBanner message={error ?? t("creator.error")} retryAfterMs={retryAfterMsFrom(errorObject)} onRetry={retry} />;
   }
 
   if (resources.length === 0) {
