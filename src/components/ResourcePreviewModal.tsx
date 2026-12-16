@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { fetchResourceMeta, type ResourceMeta } from "../api/resources.js";
+import { ApiError } from "../api/http.js";
 import { fetchResourceMeta } from "../api/resources.js";
 import { restoreFocus } from "../lib/restoreFocus.js";
 import { useAsync } from "../hooks/useAsync.js";
@@ -11,7 +13,9 @@ interface ResourcePreviewModalProps {
   onClose: () => void;
   onCopyUrl?: (url: string) => void;
   /** Open the in-browser purchase flow for this resource (issue #219). */
-  onBuy?: () => void;
+  onBuy?: (resource: ResourceMeta) => void;
+  /** Copy a shareable link to this preview. */
+  onCopyLink?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,12 +106,21 @@ export function ResourcePreviewModal({
   onClose,
   onCopyUrl,
   onBuy,
+  onCopyLink,
 }: ResourcePreviewModalProps) {
   const { t } = useTranslation();
   // Fetch is initiated only when the modal mounts (i.e. when it opens), so
   // content is loaded on-demand, not before the modal is rendered (#310).
   const { status, data, error, retry } = useAsync(
-    (signal) => fetchResourceMeta(resourceId, signal),
+    async (signal): Promise<ResourceMeta | null> => {
+      try {
+        return await fetchResourceMeta(resourceId, signal);
+      } catch (err) {
+        // A shared link can outlive its listing; retrying won't bring it back.
+        if (err instanceof ApiError && (err.status === 404 || err.status === 410)) return null;
+        throw err;
+      }
+    },
     [resourceId],
   );
 
@@ -231,6 +244,16 @@ export function ResourcePreviewModal({
               }
               onRetry={retry}
             />
+          )}
+
+          {status === "success" && !data && (
+            <div className="synapse-empty" role="alert">
+              <p className="synapse-empty__title">{t("preview.removed_title")}</p>
+              <p className="synapse-empty__body">{t("preview.removed_body")}</p>
+              <button type="button" onClick={onClose} className="synapse-btn synapse-btn--primary">
+                {t("preview.back_to_catalog")}
+              </button>
+            </div>
           )}
 
           {status === "success" && data && (
@@ -376,9 +399,18 @@ export function ResourcePreviewModal({
                 >
                   {t("preview.copy_access_url")}
                 </button>
+                {onCopyLink && (
+                  <button
+                    type="button"
+                    onClick={onCopyLink}
+                    className="w-full rounded-lg border border-line-strong px-4 py-3 text-sm font-medium text-fg hover:bg-surface-hover sm:w-auto sm:py-2"
+                  >
+                    {t("preview.copy_link")}
+                  </button>
+                )}
                 {onBuy && (
                   <button
-                    onClick={onBuy}
+                    onClick={() => onBuy(data)}
                     className="synapse-btn synapse-btn--primary w-full sm:w-auto"
                   >
                     {t("preview.buy", { price: data.price })}

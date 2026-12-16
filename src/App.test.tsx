@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import App from "./App.js";
 import { fetchCatalog, fetchRegistryStatus, fetchResourceMeta } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
+import { ApiError } from "./api/http.js";
 import type { Resource } from "./components/ResourceCard.js";
 import { CATALOG_CHANNEL } from "./hooks/useCatalogSync.js";
 import { clearSession, setSession } from "./lib/session.js";
@@ -266,6 +267,85 @@ describe("App copy confirmation toast timing (#298)", () => {
   });
 });
 
+describe("App catalog counts (#369)", () => {
+  it("labels the previous count until the filtered response settles", async () => {
+    vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 2 });
+    let settle!: (rows: unknown[]) => void;
+    vi.mocked(fetchCatalog).mockReset().mockImplementation((filters?: CatalogFilters) =>
+      filters?.search
+        ? new Promise((resolve) => { settle = resolve; })
+        : Promise.resolve([mockResource, resource({ id: "2", title: "Borealis" })]));
+    const { container } = render(<App />);
+    await screen.findByText("Borealis");
+    const count = container.querySelector(".synapse-search__count");
+    expect(count).toHaveTextContent(/^2 resources$/);
+
+    await userEvent.type(screen.getByLabelText("Search resources"), "a");
+    expect(count).toHaveTextContent(/^Updating… previous results: 2 resources$/);
+    await waitFor(() => expect(settle).toBeDefined());
+    expect(count).toHaveTextContent(/^Updating… previous results: 2 resources$/);
+
+    await act(async () => settle([mockResource]));
+    expect(count).toHaveTextContent(/^1 of 2 resources$/);
+
+    // A failed query has no count of its own.
+    vi.mocked(fetchCatalog).mockRejectedValue(new Error("HTTP 500"));
+    await userEvent.type(screen.getByLabelText("Search resources"), "b");
+    await screen.findByText("HTTP 500");
+    expect(count).toBeEmptyDOMElement();
+  });
+});
+
+describe("App shareable preview links (#368)", () => {
+  const meta = { ...mockResource, id: "a/b 1", title: "Shared Atlas", publisherWallet: "GSELLER", createdAt: "2026-01-01T00:00:00Z" };
+
+  beforeEach(() => {
+    vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 1 });
+    vi.mocked(fetchCatalog).mockReset().mockResolvedValue([resource({ id: meta.id })]);
+    vi.mocked(fetchResourceMeta).mockReset().mockResolvedValue(meta);
+  });
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("opens a copied link in a fresh session and keeps catalog navigation on close", async () => {
+    const user = userEvent.setup();
+    const first = render(<App />);
+    await user.type(await screen.findByLabelText("Search resources"), "atlas");
+    const historyLength = window.history.length;
+    await user.click(await screen.findByRole("button", { name: /open preview/i }));
+    await user.click(await screen.findByRole("button", { name: "Copy link" }));
+    expect(await screen.findByText("Preview link copied to clipboard")).toBeInTheDocument();
+    const link = await navigator.clipboard.readText();
+    expect(window.location.href).toBe(link);
+
+    await user.click(screen.getAllByRole("button", { name: "Close preview" })[0]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(window.location.search).toBe("");
+    expect(window.history.length).toBe(historyLength);
+    expect(screen.getByLabelText("Search resources")).toHaveValue("atlas");
+    first.unmount();
+
+    // Fresh session: the listing isn't in the loaded catalog.
+    vi.mocked(fetchCatalog).mockResolvedValue([]);
+    window.history.replaceState(null, "", link);
+    render(<App />);
+    expect(await screen.findByText("Shared Atlas")).toBeInTheDocument();
+    expect(fetchResourceMeta).toHaveBeenLastCalledWith(meta.id, expect.anything());
+    await user.click(screen.getByRole("button", { name: "Buy 5.00 USDC" }));
+    expect(await screen.findByRole("heading", { name: "Buy resource" })).toBeInTheDocument();
+    expect(window.location.search).toBe("");
+  });
+
+  it("explains a removed listing and returns to the catalog", async () => {
+    vi.mocked(fetchResourceMeta).mockRejectedValue(new ApiError("Not found", "http", 404));
+    window.history.replaceState(null, "", "/?preview=gone");
+    render(<App />);
+    expect(await screen.findByText("This listing is no longer available")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Browse the catalog" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(window.location.search).toBe("");
+    expect(await screen.findByText("Atlas of Stellar Networks")).toBeInTheDocument();
 describe("App across tabs and refreshes", () => {
   let otherTab: BroadcastChannel;
 

@@ -72,6 +72,7 @@
     "stale_banner_title": "Offline — catalog may be outdated.",
     "stale_banner_with_time": "Showing cached catalog from {{time}}. Connect to refresh.",
     "stale_banner_no_time": "Showing cached catalog. Connect to refresh.",
+    "updating_previous": "Updating… previous results:",
     "by_publisher": "by {{name}}",
     "view_tx": "View tx",
     "off_chain": "off-chain",
@@ -419,6 +420,11 @@
     "no_integrity": "No integrity anchor available for this resource.",
     "copy": "Copy",
     "copy_access_url": "Copy access URL",
+    "copy_link": "Copy link",
+    "link_copied": "Preview link copied to clipboard",
+    "removed_title": "This listing is no longer available",
+    "removed_body": "It may have been removed by its publisher.",
+    "back_to_catalog": "Browse the catalog",
     "buy": "Buy {{price}} USDC"
   },
   "common": {
