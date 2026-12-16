@@ -2,6 +2,7 @@ import React, { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useBuyResource } from "../hooks/useBuyResource.js";
 import { FREIGHTER_INSTALL_URL, FREIGHTER_NOT_FOUND_CODE, type WalletErrorCode } from "../lib/freighter.js";
+import { X402_ERROR_CODES } from "../lib/x402Buy.js";
 import { safeExternalUrl } from "../lib/safeUrl.js";
 import { useDialogA11y } from "../hooks/useDialogA11y.js";
 import { formatPrice, shortAddress } from "./ResourceCard.js";
@@ -49,6 +50,10 @@ export function BuyModal({
   const { status, result, error, errorCode, buy, reset } = useBuyResource(walletAddress);
   const displayPrice = formatPrice(price);
   const safeResultUrl = result?.url ? safeExternalUrl(result.url) : null;
+  const safeRecoveryUrl = result?.recoveryUrl ? safeExternalUrl(result.recoveryUrl) : null;
+  const isWalletRejection = errorCode === X402_ERROR_CODES.WALLET_REJECTED;
+  const isSettlementFailure = errorCode === X402_ERROR_CODES.SETTLEMENT_FAILED;
+  const deliveryFailed = status === "success" && !!result && !safeResultUrl && !result.download;
 
   // Block close mid-payment so a half-signed flow isn't abandoned silently.
   const handleClose = useCallback(() => {
@@ -198,6 +203,33 @@ export function BuyModal({
                 </a>
               )}
 
+              {deliveryFailed && (
+                <div className="space-y-3 rounded-xl border border-warning/30 bg-warning-soft p-3.5">
+                  <p className="text-sm text-warning">
+                    {t("buy.delivery_failed")}
+                  </p>
+                  <p className="text-xs text-fg-muted">
+                    {t("buy.delivery_failed_hint")}
+                  </p>
+                  {safeRecoveryUrl && (
+                    <a
+                      href={safeRecoveryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="synapse-btn synapse-btn--secondary synapse-btn--sm w-full"
+                    >
+                      {t("buy.recover_delivery")} ↗
+                    </a>
+                  )}
+                  <button
+                    onClick={() => onCopyUrl(accessUrl)}
+                    className="synapse-btn synapse-btn--ghost synapse-btn--sm w-full"
+                  >
+                    {t("buy.copy_access_url")}
+                  </button>
+                </div>
+              )}
+
               {result.explorerUrl ? (
                 <a
                   href={result.explorerUrl}
@@ -225,6 +257,16 @@ export function BuyModal({
                 </svg>
                 <div>
                   <p>{error}</p>
+                  {isWalletRejection && (
+                    <p className="mt-1 text-xs text-fg-muted">
+                      {t("buy.wallet_rejected_guidance")}
+                    </p>
+                  )}
+                  {isSettlementFailure && (
+                    <p className="mt-1 text-xs text-fg-muted">
+                      {t("buy.settlement_failed_guidance")}
+                    </p>
+                  )}
                   {errorCode === FREIGHTER_NOT_FOUND_CODE && (
                     <a
                       href={FREIGHTER_INSTALL_URL}
@@ -237,13 +279,22 @@ export function BuyModal({
                   )}
                 </div>
               </div>
-              <button
-                onClick={() => buy(accessUrl)}
-                disabled={!walletAddress}
-                className="synapse-btn synapse-btn--primary w-full"
-              >
-                {t("buy.try_again")}
-              </button>
+              {isSettlementFailure ? (
+                <button
+                  onClick={() => onCopyUrl(accessUrl)}
+                  className="synapse-btn synapse-btn--secondary w-full"
+                >
+                  {t("buy.copy_access_url")}
+                </button>
+              ) : (
+                <button
+                  onClick={() => buy(accessUrl)}
+                  disabled={!walletAddress}
+                  className="synapse-btn synapse-btn--primary w-full"
+                >
+                  {t("buy.try_again")}
+                </button>
+              )}
             </div>
           )}
 

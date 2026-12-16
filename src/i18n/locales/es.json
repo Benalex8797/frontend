@@ -224,7 +224,18 @@
     "view_transaction": "Ver transacción en Stellar Explorer",
     "settlement_no_hash": "Liquidación confirmada. El hash de transacción no está disponible para este pago.",
     "try_again": "Intentar de nuevo",
-    "copy_access_url": "Copiar URL de acceso en su lugar"
+    "copy_access_url": "Copiar URL de acceso en su lugar",
+    "delivery_missing_url": "Su pago se liquidó, pero la respuesta no incluyó una URL de entrega utilizable. No necesita pagar de nuevo: use la referencia de liquidación a continuación para recuperar su archivo.",
+    "delivery_failed": "Su pago se liquidó, pero la descarga del archivo se interrumpió. No necesita pagar de nuevo: conserve la referencia de liquidación a continuación y vuelva a intentar la entrega.",
+    "settlement_reference": "Referencia de liquidación",
+    "recover_delivery": "Recuperar entrega",
+    "retry_delivery": "Reintentar descarga",
+    "wallet_rejected_title": "Pago cancelado en su billetera",
+    "wallet_rejected_description": "Rechazó la solicitud de firma en Freighter, por lo que no se envió ningún pago. No se realizó ningún cargo.",
+    "wallet_rejected_hint": "Haga clic en «Pagar» de nuevo y apruebe la solicitud en Freighter para completar la compra.",
+    "settlement_failed_title": "La liquidación del pago falló",
+    "settlement_failed_description": "Su billetera firmó el pago, pero la liquidación no se completó en la red Stellar.",
+    "settlement_failed_hint": "Verifique que su billetera tenga USDC suficiente y esté conectada a la red correcta, luego inténtelo de nuevo. Si el problema persiste, revise la transacción en Stellar Explorer."
   },
   "publish": {
     "title": "Publicar un recurso",
