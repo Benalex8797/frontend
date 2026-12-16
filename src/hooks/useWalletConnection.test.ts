@@ -175,6 +175,8 @@ describe("useWalletConnection", () => {
     notify();
     expect(result.current).toMatchObject({ status: "disconnected", address: null, error: null });
     expect(freighter.requestAccess).not.toHaveBeenCalled();
+  });
+
   it("coalesces repeated connect calls into a single permission prompt", async () => {
     const { result } = renderHook(() => useWalletConnection());
 

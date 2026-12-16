@@ -140,33 +140,14 @@ export function useWalletConnection(): WalletState {
   }, [status, address]);
 
   // ── Connect ───────────────────────────────────────────────────────────────
-  const connect = useCallback(async () => {
-    const operation = ++operationRef.current;
-    const superseded = () => operation !== operationRef.current;
-    setError(null);
-    setErrorCode(null);
-    setStatus("connecting");
   const connectInFlightRef = useRef<Promise<string | null> | null>(null);
 
   const connect = useCallback(() => {
     // Coalesce concurrent calls so only one Freighter permission prompt is shown.
     if (connectInFlightRef.current) return connectInFlightRef.current;
 
-      const installed = await freighter.isConnected();
-      if (superseded()) return null;
-      if (installed.error || !installed.isConnected) {
-        setError(
-          `Freighter wallet not found. Install the Freighter browser extension from ${FREIGHTER_INSTALL_URL}, then reload this page.`,
-        );
-        setErrorCode(FREIGHTER_NOT_FOUND_CODE);
-        setStatus("error");
-        return null;
-      }
-
-      // Opens Freighter's "connect to this site" prompt if not yet allowed.
-      const access = await freighter.requestAccess();
-      if (superseded()) return null;
-      if (access.error || !access.address) {
+    const operation = ++operationRef.current;
+    const superseded = () => operation !== operationRef.current;
     const promise = (async (): Promise<string | null> => {
       setError(null);
       setErrorCode(null);
@@ -174,8 +155,10 @@ export function useWalletConnection(): WalletState {
 
       try {
         const freighter = await loadFreighter();
+        if (superseded()) return null;
 
         const installed = await freighter.isConnected();
+        if (superseded()) return null;
         if (installed.error || !installed.isConnected) {
           setError(
             `Freighter wallet not found. Install the Freighter browser extension from ${FREIGHTER_INSTALL_URL}, then reload this page.`,
@@ -187,6 +170,7 @@ export function useWalletConnection(): WalletState {
 
         // Opens Freighter's "connect to this site" prompt if not yet allowed.
         const access = await freighter.requestAccess();
+        if (superseded()) return null;
         if (access.error || !access.address) {
           setError(
             freighterErrorMessage(
@@ -204,6 +188,7 @@ export function useWalletConnection(): WalletState {
         setStatus("connected");
         return access.address;
       } catch (err) {
+        if (superseded()) return null;
         setError(
           freighterErrorMessage(
             err,
@@ -216,22 +201,6 @@ export function useWalletConnection(): WalletState {
       }
     })();
 
-      writeStored(access.address);
-      setAddress(access.address);
-      setStatus("connected");
-      return access.address;
-    } catch (err) {
-      if (superseded()) return null;
-      setError(
-        freighterErrorMessage(
-          err,
-          "Failed to connect wallet. Make sure Freighter is installed and unlocked, then try again.",
-        ),
-      );
-      setErrorCode(isFreighterNotFoundError(err) ? FREIGHTER_NOT_FOUND_CODE : null);
-      setStatus("error");
-      return null;
-    }
     connectInFlightRef.current = promise;
     void promise.finally(() => {
       if (connectInFlightRef.current === promise) connectInFlightRef.current = null;
@@ -242,6 +211,7 @@ export function useWalletConnection(): WalletState {
   // ── Disconnect ────────────────────────────────────────────────────────────
   const clearConnection = useCallback(() => {
     operationRef.current += 1;
+    connectInFlightRef.current = null;
     setAddress(null);
     setStatus("disconnected");
     setError(null);

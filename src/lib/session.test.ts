@@ -136,6 +136,8 @@ describe("wallet sessions", () => {
 
     matching.clearSession();
     mismatched.clearSession();
+  });
+
   it("does not exchange a challenge that expires while the wallet prompt is open", async () => {
     vi.useFakeTimers();
     const exchangeSignature = vi.fn();

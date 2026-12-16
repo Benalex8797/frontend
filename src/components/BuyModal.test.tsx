@@ -20,11 +20,14 @@ const defaultProps = {
 
 describe("BuyModal", () => {
   const mockBuy = vi.fn();
+  const retryDelivery = vi.fn();
+  const delivery = { settlementRef: null, deliveryStatus: null, retryDelivery };
   const mockReset = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "idle",
       result: null,
       error: null,
@@ -54,6 +57,7 @@ describe("BuyModal", () => {
 
   it("shows paying state and blocks close while payment is in flight", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "paying",
       result: null,
       error: null,
@@ -73,6 +77,7 @@ describe("BuyModal", () => {
 
   it("shows success state with explorer link", () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
         url: "https://example.com/resource",
@@ -94,6 +99,7 @@ describe("BuyModal", () => {
 
   it("does not render an anchor for a javascript: URL in the success result", () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
         url: "javascript:alert(document.cookie)",
@@ -115,6 +121,7 @@ describe("BuyModal", () => {
 
   it("does not render an anchor for a data: URL in the success result", () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
         url: "data:text/html,<script>alert(1)</script>",
@@ -134,6 +141,7 @@ describe("BuyModal", () => {
 
   it("renders the 'Open resource' link for a valid https URL", () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
         url: "https://example.com/resource",
@@ -154,6 +162,7 @@ describe("BuyModal", () => {
 
   it("shows error state with retry", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "error",
       result: null,
       error: "Wallet rejected the payment",
@@ -171,9 +180,11 @@ describe("BuyModal", () => {
 
   it("shows settlement reference and recovery action when paid response has no usable URL", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
-        url: null,
+        status: "missing-url",
+        recovery: { label: "Recover delivery", retry: vi.fn() },
         explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
         txHash: "abc",
       },
@@ -195,17 +206,21 @@ describe("BuyModal", () => {
 
     const recover = screen.getByRole("button", { name: /recover delivery/i });
     await user.click(recover);
+    expect(retryDelivery).toHaveBeenCalledTimes(1);
     expect(mockBuy).not.toHaveBeenCalled();
   });
 
   it("keeps transaction reference and offers recovery when download delivery is interrupted", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
         url: "https://example.com/resource",
         explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
         txHash: "abc",
-        deliveryError: "Response body interrupted after settlement",
+        status: "interrupted-body",
+        recovery: { label: "Recover file", retry: vi.fn() },
+        message: "Response body interrupted after settlement",
       },
       error: null,
       buy: mockBuy,
@@ -225,11 +240,13 @@ describe("BuyModal", () => {
 
     const recover = screen.getByRole("button", { name: /recover file/i });
     await user.click(recover);
+    expect(retryDelivery).toHaveBeenCalledTimes(1);
     expect(mockBuy).not.toHaveBeenCalled();
   });
 
   it("shows localized guidance for wallet rejection distinct from settlement failure", () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "error",
       result: null,
       error: "Wallet rejected the payment",
@@ -246,6 +263,7 @@ describe("BuyModal", () => {
     unmount();
 
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "error",
       result: null,
       error: "Payment settlement failed",
@@ -299,7 +317,10 @@ describe("BuyModal", () => {
 
   it("shows the updated amount on a price conflict and requires confirmation before another wallet prompt", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
-      status: "error",
+      ...delivery,
+      status: "price_changed",
+      errorCode: "PRICE_CHANGED",
+      updatedAmount: "2.25",
       result: null,
       error: "Price changed from 1.50 to 2.25 USDC. Please confirm the updated amount.",
       buy: mockBuy,
@@ -318,7 +339,10 @@ describe("BuyModal", () => {
 
   it("returns to buyer confirmation when the quoted amount changes before signing", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
-      status: "error",
+      ...delivery,
+      status: "price_changed",
+      errorCode: "QUOTE_CHANGED",
+      updatedAmount: "2.25",
       result: null,
       error: "Quoted amount changed. Review the updated price before signing.",
       buy: mockBuy,
@@ -337,6 +361,7 @@ describe("BuyModal", () => {
 
   it("keeps the receipt link available after dismissing the purchase confirmation", async () => {
     vi.mocked(useBuyResource).mockReturnValue({
+      ...delivery,
       status: "success",
       result: {
         url: "https://example.com/resource",

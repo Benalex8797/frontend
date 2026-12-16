@@ -47,6 +47,33 @@ describe("useBuyResource object URLs (#359)", () => {
     expect(result.current).toMatchObject({ status: "idle", result: null });
   });
 
+  it("retries delivery without starting another paid request", async () => {
+    const { result } = await startPurchase();
+    const retry = vi.fn().mockResolvedValue(FILE);
+    await act(async () => settle({
+      status: "missing-url",
+      txHash: "settled",
+      receiptId: "receipt-1",
+      recovery: { retry, label: "Recover delivery" },
+    }));
+    await act(async () => result.current.retryDelivery());
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(purchaseResource).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({
+      status: "success", settlementRef: "settled", receiptId: "receipt-1", result: FILE,
+    });
+  });
+
+  it("ignores a late download after switching wallets", async () => {
+    const { result, rerender } = renderHook((wallet) => useBuyResource(wallet), { initialProps: "GA" });
+    act(() => { void result.current.buy("https://example.com/resources/1"); });
+    await waitFor(() => expect(purchaseResource).toHaveBeenCalledTimes(1));
+    rerender("GB");
+    await act(async () => settle(FILE));
+    expect(result.current).toMatchObject({ status: "idle", result: null });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:paid-file");
+  });
+
   it("keeps a delivered file until the view unmounts", async () => {
     const { result, unmount } = await startPurchase();
     await act(async () => settle(FILE));

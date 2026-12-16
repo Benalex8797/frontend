@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchResourceMeta, type ResourceMeta } from "../api/resources.js";
 import { ApiError } from "../api/http.js";
-import { fetchResourceMeta } from "../api/resources.js";
 import { restoreFocus } from "../lib/restoreFocus.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { ErrorBanner } from "./ErrorBanner.js";

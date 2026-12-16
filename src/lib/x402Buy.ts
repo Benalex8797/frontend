@@ -23,7 +23,6 @@ import { explorerTxUrl } from "./stellarExplorer.js";
 import {
   FREIGHTER_NOT_FOUND,
   FREIGHTER_NOT_FOUND_CODE,
-  FreighterError,
   freighterErrorMessage,
   isFreighterInstalled,
   isFreighterNotFoundError,
@@ -36,7 +35,6 @@ function resolveNetworkPreset(): NetworkPreset {
   return networks[STELLAR_NETWORK];
 }
 
-/** Turn a Freighter error object into a readable, actionable message. */
 /**
  * Build a SEP-43 client signer backed by Freighter. Both signing methods default
  * to the app's configured network passphrase when the scheme doesn't pass one,
@@ -111,6 +109,8 @@ export function parseReceipt(raw: unknown): PurchaseReceipt | undefined {
     }
   }
   return receipt;
+}
+
 /** Delivery outcome of a settled purchase. */
 export type DeliveryStatus = "success" | "missing-url" | "interrupted-body" | "failed";
 
@@ -136,7 +136,8 @@ export interface PurchaseResult {
   /** Stellar Explorer link for `txHash`, when available. */
   explorerUrl?: string;
   /** Whether delivery succeeded or needs recovery. */
-  status: DeliveryStatus;
+  status?: DeliveryStatus;
+  deliveryRecovery?: { reason: 'missing-url' | 'body-interrupted' };
   /** Recovery action when delivery did not succeed (payment already settled). */
   recovery?: DeliveryRecovery;
   /** Localized, actionable guidance when delivery did not succeed. */
@@ -149,6 +150,10 @@ export const SETTLEMENT_FAILED_CODE = "SETTLEMENT_FAILED";
 /** Error code raised when the listing price no longer matches the quoted amount. */
 export const PRICE_CHANGED_CODE = "PRICE_CHANGED";
 
+export const X402_ERROR_CODES = {
+  WALLET_REJECTED: WALLET_REJECTED_CODE,
+  SETTLEMENT_FAILED: SETTLEMENT_FAILED_CODE,
+} as const;
 export interface PurchaseOptions {
   /** Amount the buyer confirmed (e.g. "0.50"). When provided, it is verified before signing. */
   expectedAmount?: string;
@@ -159,16 +164,7 @@ export interface PurchaseOptions {
   refreshListing?: () => Promise<{ amount?: string } | undefined>;
   /** Current listing amount, when the caller already knows it. */
   currentAmount?: string;
-}
-
-/** A price-conflict error carrying the updated amount so the UI can re-confirm. */
-export class PriceChangedError extends PurchaseError {
-  readonly updatedAmount?: string;
-  constructor(message: string, updatedAmount?: string, status?: number) {
-    super(message, status, PRICE_CHANGED_CODE);
-    this.name = "PriceChangedError";
-    this.updatedAmount = updatedAmount;
-  }
+  onPriceConflict?: (quote: { amount?: string }) => void;
 }
 
 /** A purchase failure carrying the HTTP status and optional error code so the UI can be specific. */
@@ -180,6 +176,16 @@ export class PurchaseError extends Error {
     this.name = "PurchaseError";
     this.status = status;
     this.code = code;
+  }
+}
+
+/** A price-conflict error carrying the updated amount so the UI can re-confirm. */
+export class PriceChangedError extends PurchaseError {
+  readonly updatedAmount?: string;
+  constructor(message: string, updatedAmount?: string, status?: number) {
+    super(message, status, PRICE_CHANGED_CODE);
+    this.name = "PriceChangedError";
+    this.updatedAmount = updatedAmount;
   }
 }
 
@@ -205,14 +211,6 @@ function describeFailure(status: number, detail?: string): string {
   return detail ?? `Purchase failed (HTTP ${status}).`;
 }
 
-/**
- * Parse a `Content-Disposition` header for a filename.
- *
- * Prefers RFC 5987 `filename*` (UTF-8, percent-decoded), then a quoted
- * `filename="..."` (which may contain punctuation/semicolons), then an
- * unquoted `filename=...`. Falls back when the header is missing or empty.
- */
-export function filenameFromDisposition(disposition: string | null, fallback: string): string {
 /** Normalize an error field that may be a string, object, or missing. */
 function errorDetailFrom(value: unknown): string | undefined {
   if (typeof value === "string") {
@@ -231,33 +229,16 @@ function errorDetailFrom(value: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * Defensively read an error payload from a failed response. Handles empty
- * bodies, invalid JSON, and object-valued `error` fields without throwing.
- */
-async function readErrorDetail(res: Response): Promise<string | undefined> {
-  let text: string;
+async function readFailure(res: Response) {
   try {
-    text = await res.text();
+    const payload: unknown = await res.json();
+    const fields = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return {
+      amount: amountFromPayload(payload),
+      detail: errorDetailFrom(fields.error) ?? errorDetailFrom(payload),
+    };
   } catch {
-    return undefined;
-  }
-  if (!text || text.trim().length === 0) return undefined;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (parsed && typeof parsed === "object") {
-      const obj = parsed as Record<string, unknown>;
-      return (
-        errorDetailFrom(obj.error) ??
-        errorDetailFrom(obj.message) ??
-        errorDetailFrom(obj.detail)
-      );
-    }
-    return errorDetailFrom(parsed);
-  } catch {
-    // Not JSON — fall back to the raw text when it looks like a message.
-    const trimmed = text.trim();
-    return trimmed.length > 0 && trimmed.length <= 500 ? trimmed : undefined;
+    return {};
   }
 }
 
@@ -277,7 +258,14 @@ function amountFromPayload(payload: unknown): string | undefined {
   return undefined;
 }
 
-function filenameFromDisposition(disposition: string | null, fallback: string): string {
+/**
+ * Parse a `Content-Disposition` header for a filename.
+ *
+ * Prefers RFC 5987 `filename*` (UTF-8, percent-decoded), then a quoted
+ * `filename="..."` (which may contain punctuation/semicolons), then an
+ * unquoted `filename=...`. Falls back when the header is missing or empty.
+ */
+export function filenameFromDisposition(disposition: string | null, fallback: string): string {
   if (!disposition) return fallback;
 
   // RFC 5987: filename*=UTF-8''percent-encoded
@@ -311,12 +299,15 @@ function filenameFromDisposition(disposition: string | null, fallback: string): 
   return fallback;
 }
 
+export function parseContentDispositionFilename(header?: string | null) {
+  return filenameFromDisposition(header ?? null, "") || undefined;
+}
+
 /** Classify a thrown payment error as wallet rejection vs. failed settlement. */
 function classifyPaymentError(err: unknown): { code: string; message: string } {
   const rawMessage = err instanceof Error ? err.message : String(err ?? "");
   const lower = rawMessage.toLowerCase();
   const isRejection =
-    (err instanceof FreighterError && /reject|denied|cancel|declin/i.test(rawMessage)) ||
     /user (rejected|denied|cancel)|rejected by user|request (was )?(rejected|denied)|declined|user declined/i.test(
       lower,
     );
@@ -324,7 +315,7 @@ function classifyPaymentError(err: unknown): { code: string; message: string } {
     return {
       code: WALLET_REJECTED_CODE,
       message:
-        "You rejected the payment in Freighter. Approve the signature request to complete your purchase, or cancel to keep browsing.",
+        "You rejected the payment in your Freighter wallet. Approve the signature request to complete your purchase, or cancel to keep browsing.",
     };
   }
   return {
@@ -360,22 +351,31 @@ async function deliverSettledResponse(
 ): Promise<PurchaseResult> {
   const contentType = res.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    let body: any;
+    let body: { url?: string; receipt?: unknown; receiptId?: string } | null;
     try {
       body = await res.json();
     } catch {
       return {
         ...settlement,
-        status: "interrupted-body",
+        status: "interrupted-body", deliveryRecovery: { reason: "body-interrupted" },
         message:
           "Your payment settled, but the response was interrupted before delivery. Retry delivery to get your link without paying again.",
         recovery: { label: "Retry delivery", retry },
       };
     }
     const url = safeExternalUrl(body?.url) ?? undefined;
+    const receipt = parseReceipt(body?.receipt);
+    const receiptId =
+      (typeof receipt?.paymentId === "string" && receipt.paymentId.trim().length > 0
+        ? receipt.paymentId.trim()
+        : undefined) ??
+      (typeof body?.receiptId === "string" && body.receiptId.trim().length > 0
+        ? body.receiptId.trim()
+        : undefined);
     if (!url) {
       return {
-        receipt: body?.receipt,
+        receipt, receiptId,
+        deliveryRecovery: { reason: 'missing-url' },
         ...settlement,
         status: "missing-url",
         message:
@@ -383,7 +383,7 @@ async function deliverSettledResponse(
         recovery: { label: "Recover delivery", retry },
       };
     }
-    return { url, receipt: body?.receipt, ...settlement, status: "success" };
+    return { url, receipt, receiptId, ...settlement, status: "success" };
   }
 
   // File resource: hand back a downloadable object URL.
@@ -393,7 +393,7 @@ async function deliverSettledResponse(
   } catch {
     return {
       ...settlement,
-      status: "interrupted-body",
+      status: "interrupted-body", deliveryRecovery: { reason: "body-interrupted" },
       message:
         "Your payment settled, but the download was interrupted. Retry delivery to recover the file without paying again.",
       recovery: { label: "Retry download", retry },
@@ -461,19 +461,20 @@ export async function purchaseResource(
   }
 
   if (!res.ok) {
-    const detail = await readErrorDetail(res);
+    const { detail, amount } = await readFailure(res);
     if (res.status === 409) {
       // Price conflict: refresh the listing and surface the updated amount so
       // the buyer can confirm before another wallet prompt is shown.
-      let updatedAmount: string | undefined;
+      let updatedAmount = amount;
       if (options.refreshListing) {
         try {
           const refreshed = await options.refreshListing();
-          updatedAmount = refreshed?.amount?.trim() || undefined;
+          updatedAmount = refreshed?.amount?.trim() || amount;
         } catch {
-          updatedAmount = undefined;
+          // Keep the server quote if refreshing the listing failed.
         }
       }
+      options.onPriceConflict?.({ amount: updatedAmount });
       const message = updatedAmount
         ? `The price changed to ${updatedAmount}. Confirm the updated amount before paying.`
         : describeFailure(res.status, detail);
@@ -510,29 +511,6 @@ export async function purchaseResource(
     }
     return deliverSettledResponse(retryRes, accessUrl, settlement, retry);
   };
-  }
-  const explorerUrl = txHash ? explorerTxUrl(txHash) : undefined;
-
-  const contentType = res.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json")) {
-    const body = await res.json();
-    const receipt: PurchaseReceipt | undefined = body?.receipt;
-    const receiptId =
-      (typeof receipt?.paymentId === "string" && receipt.paymentId.trim().length > 0
-        ? receipt.paymentId.trim()
-        : undefined) ??
-      (typeof body?.receiptId === "string" && body.receiptId.trim().length > 0
-        ? body.receiptId.trim()
-        : undefined);
-    return {
-      url: safeExternalUrl(body?.url) ?? undefined,
-      receipt: parseReceipt(body?.receipt),
-      receipt,
-      receiptId,
-      txHash,
-      explorerUrl,
-    };
-  }
 
   return deliverSettledResponse(res, accessUrl, settlement, retry);
 }

@@ -5,14 +5,12 @@ import App from "./App.js";
 import { fetchCatalog, fetchRegistryStatus, fetchResourceMeta } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
 import i18n, { loadLocale } from "./i18n/config.js";
-import { clearSession, setSession } from "./lib/session.js";
 
 vi.mock("./i18n/config.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./i18n/config.js")>();
   return { ...actual, loadLocale: vi.fn(actual.loadLocale) };
 });
 
-vi.mock("./components/CreatorDashboard.js", () => ({ CreatorDashboard: () => <p>creator dashboard</p> }));
 vi.mock("./components/AnalyticsDashboard.js", () => ({ AnalyticsDashboard: () => <p>analytics dashboard</p> }));
 import { ApiError } from "./api/http.js";
 import type { Resource } from "./components/ResourceCard.js";
@@ -23,7 +21,10 @@ import { clearSession, setSession } from "./lib/session.js";
 const creator = vi.hoisted(() => ({ confirmPrice: (_price: string) => {} }));
 vi.mock("./components/CreatorDashboard.js", () => ({
   CreatorDashboard: ({ onEditPrice }: { onEditPrice: (r: Resource) => void }) => (
-    <button onClick={() => onEditPrice({ id: "1", price: "5.00" } as Resource)}>edit price</button>
+    <>
+      <p>creator dashboard</p>
+      <button onClick={() => onEditPrice({ id: "1", price: "5.00" } as Resource)}>edit price</button>
+    </>
   ),
 }));
 vi.mock("./components/EditPriceModal.js", () => ({
@@ -70,6 +71,9 @@ function resource(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 const mockResource = resource();
+
+// A preview updates the URL, which persists across jsdom renders.
+afterEach(() => { window.history.replaceState(null, "", "/"); });
 
 describe("App catalog empty states", () => {
   beforeEach(() => {
@@ -355,6 +359,9 @@ describe("App failure recovery", () => {
     // Signing in again resumes the same page.
     act(() => setSession(session()));
     expect(await screen.findByText(content)).toBeInTheDocument();
+  });
+});
+
 describe("App catalog counts (#369)", () => {
   it("labels the previous count until the filtered response settles", async () => {
     vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 2 });
@@ -392,7 +399,6 @@ describe("App shareable preview links (#368)", () => {
     vi.mocked(fetchCatalog).mockReset().mockResolvedValue([resource({ id: meta.id })]);
     vi.mocked(fetchResourceMeta).mockReset().mockResolvedValue(meta);
   });
-  afterEach(() => window.history.replaceState(null, "", "/"));
 
   it("opens a copied link in a fresh session and keeps catalog navigation on close", async () => {
     const user = userEvent.setup();
@@ -434,6 +440,9 @@ describe("App shareable preview links (#368)", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(window.location.search).toBe("");
     expect(await screen.findByText("Atlas of Stellar Networks")).toBeInTheDocument();
+  });
+});
+
 describe("App across tabs and refreshes", () => {
   let otherTab: BroadcastChannel;
 

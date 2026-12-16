@@ -246,7 +246,7 @@
     "wallet_rejected_hint": "Haga clic en «Pagar» de nuevo y apruebe la solicitud en Freighter para completar la compra.",
     "settlement_failed_title": "La liquidación del pago falló",
     "settlement_failed_description": "Su billetera firmó el pago, pero la liquidación no se completó en la red Stellar.",
-    "settlement_failed_hint": "Verifique que su billetera tenga USDC suficiente y esté conectada a la red correcta, luego inténtelo de nuevo. Si el problema persiste, revise la transacción en Stellar Explorer."
+    "settlement_failed_hint": "Verifique que su billetera tenga USDC suficiente y esté conectada a la red correcta, luego inténtelo de nuevo. Si el problema persiste, revise la transacción en Stellar Explorer.",
     "price_conflict_title": "El precio ha cambiado",
     "price_conflict_description": "El precio de este recurso cambió de {{previousPrice}} a {{updatedPrice}} USDC. Revise el monto actualizado antes de continuar.",
     "price_conflict_confirm": "Confirmar {{price}} USDC",
@@ -255,7 +255,7 @@
     "price_conflict_refresh_failed": "No se pudo actualizar la publicación. Inténtelo de nuevo.",
     "quote_changed_title": "La cotización ha cambiado",
     "quote_changed_description": "La cotización del pago cambió de {{previousAmount}} a {{updatedAmount}} USDC. Confirme el nuevo monto antes de firmar.",
-    "quote_changed_confirm": "Confirmar {{amount}} USDC",
+    "quote_changed_confirm": "Confirmar importe actualizado",
     "quote_changed_cancel": "Cancelar",
     "error_fallback_400": "La solicitud de pago no fue válida. Revise los detalles e inténtelo de nuevo.",
     "error_fallback_401": "Su billetera no está autorizada para este pago. Vuelva a conectar Freighter e inténtelo de nuevo.",
@@ -268,7 +268,30 @@
     "error_fallback_502": "El servidor de pagos no está disponible temporalmente. Inténtelo de nuevo en unos momentos.",
     "error_fallback_503": "El servicio de pagos no está disponible en este momento. Inténtelo de nuevo más tarde.",
     "error_fallback_default": "No se pudo completar el pago. Inténtelo de nuevo.",
-    "view_receipt": "Ver recibo"
+    "view_receipt": "Ver recibo",
+    "settlement_reference_hint": "Conserve esta referencia para recuperar el archivo sin pagar de nuevo.",
+    "settlement_preserved": "Su pago se liquidó. Use la referencia para recuperar el archivo sin pagar de nuevo.",
+    "delivery_recovery_title": "Pago liquidado, entrega pendiente",
+    "delivery_recovery_body": "El pago se completó, pero el recurso no se pudo entregar. No se le volverá a cobrar.",
+    "missing_url_title": "Falta el enlace de descarga",
+    "missing_url_body": "Su pago se liquidó, pero la respuesta no incluyó una URL de entrega utilizable. No necesita pagar de nuevo: use la referencia de liquidación a continuación para recuperar su archivo.",
+    "interrupted_body_title": "Descarga interrumpida",
+    "interrupted_body_body": "Su pago se liquidó, pero la descarga del archivo se interrumpió. No necesita pagar de nuevo: conserve la referencia de liquidación a continuación y vuelva a intentar la entrega.",
+    "retrying_delivery": "Reintentando la entrega…",
+    "refetch_resource": "Volver a solicitar el recurso",
+    "refetching_resource": "Solicitando el recurso…",
+    "recovery_failed": "No se pudo recuperar la entrega. Su referencia sigue siendo válida. Inténtelo de nuevo más tarde.",
+    "recovery_success": "Entrega recuperada. Su recurso está listo.",
+    "wallet_rejected_body": "Rechazó la solicitud de firma en Freighter, por lo que no se envió ningún pago. No se realizó ningún cargo.",
+    "settlement_failed_body": "Su billetera firmó el pago, pero la liquidación no se completó en la red Stellar.",
+    "settlement_failed_reference": "Revise el estado de la transacción en Stellar Explorer antes de volver a pagar.",
+    "price_conflict_body": "El precio cambió a {{price}} USDC. Confirme el nuevo importe antes de pagar.",
+    "quote_changed_body": "La cotización cambió de {{previous}} USDC a {{price}} USDC. Confirme el importe antes de firmar.",
+    "error_fallback_5xx": "El servicio de pagos no está disponible en este momento. Inténtelo de nuevo más tarde.",
+    "recover_file": "Recuperar archivo",
+    "wallet_rejected_guidance": "Apruebe la transacción en su billetera para continuar.",
+    "settlement_failed_guidance": "Revise su saldo e inténtelo de nuevo.",
+    "receipt_available": "Su recibo sigue disponible."
   },
   "publish": {
     "title": "Publicar un recurso",
@@ -449,5 +472,82 @@
     "update": "Actualizar",
     "updating": "Actualizando…",
     "retry": "Reintentar"
+  },
+  "common": {
+    "cancel": "Cancelar",
+    "close": "Cerrar",
+    "working": "Procesando…",
+    "back": "Atrás"
+  },
+  "transferOwnership": {
+    "title": "Transferir propiedad",
+    "newOwnerLabel": "Dirección del nuevo propietario",
+    "invalidKey": "Introduzca una dirección de Stellar válida: 56 caracteres que empiezan por G.",
+    "networkWarning": "{{warning}}",
+    "success": "Propiedad transferida a {{newOwner}}",
+    "reviewTransfer": "Revisar transferencia",
+    "confirmTransfer": "Confirmar transferencia",
+    "confirmPrompt": "¿Transferir «{{title}}» a esta dirección? Esta acción es irreversible.",
+    "status": {
+      "preparing": "Preparando la transacción…",
+      "signing": "Esperando la firma de la billetera…",
+      "submitting": "Enviando la transacción…",
+      "pending": "Esperando confirmación…",
+      "confirmed": "Transacción confirmada"
+    }
+  },
+  "editPrice": {
+    "title": "Editar precio",
+    "newPriceLabel": "Nuevo precio (USDC)",
+    "updatePrice": "Actualizar precio",
+    "networkWarning": "{{warning}}",
+    "success": "Precio actualizado a {{price}} USDC",
+    "errors": {
+      "invalidFormat": "Introduzca un precio válido con un máximo de 7 decimales",
+      "notPositive": "El precio debe ser mayor que cero",
+      "tooLarge": "El precio es demasiado alto"
+    },
+    "status": {
+      "preparing": "Preparando la transacción…",
+      "signing": "Esperando la firma de la billetera…",
+      "submitting": "Enviando la transacción…",
+      "pending": "Esperando confirmación…",
+      "confirmed": "Transacción confirmada"
+    }
+  },
+  "transfer_ownership": {
+    "title": "Transferir propiedad",
+    "new_owner_label": "Dirección del nuevo propietario",
+    "new_owner_placeholder": "G…",
+    "invalid_address": "Introduzca una dirección de Stellar válida: 56 caracteres que empiezan por G.",
+    "confirm_prompt": "¿Transferir «{{title}}» a esta dirección? Esta acción es irreversible.",
+    "status_preparing": "Preparando la transacción…",
+    "status_signing": "Esperando la firma de la billetera…",
+    "status_submitting": "Enviando la transacción…",
+    "status_confirmed": "Transferencia confirmada",
+    "network_warning": "Advertencia:",
+    "success": "Propiedad transferida a {{owner}}.",
+    "close": "Cerrar",
+    "cancel": "Cancelar",
+    "back": "Atrás",
+    "working": "Procesando…",
+    "confirm_transfer": "Confirmar transferencia",
+    "review_transfer": "Revisar transferencia"
+  },
+  "edit_price": {
+    "title": "Editar precio",
+    "new_price_label": "Nuevo precio (USDC)",
+    "invalid_format": "Introduzca un precio válido con un máximo de 7 decimales",
+    "must_be_positive": "El precio debe ser mayor que cero",
+    "too_large": "El precio es demasiado alto",
+    "status_preparing": "Preparando la transacción…",
+    "status_signing": "Esperando la firma de la billetera…",
+    "status_submitting": "Enviando la transacción…",
+    "status_confirmed": "Precio actualizado",
+    "success": "Precio actualizado a {{price}} USDC",
+    "close": "Cerrar",
+    "cancel": "Cancelar",
+    "working": "Procesando…",
+    "update_price": "Actualizar precio"
   }
 }

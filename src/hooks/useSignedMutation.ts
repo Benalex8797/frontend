@@ -1,4 +1,3 @@
-import { useRef, useState } from "react";
 import { ApiError } from "../api/http.js";
 import { useEffect, useRef, useState } from "react";
 import { checkNetwork } from "./useNetworkCheck.js";
@@ -135,11 +134,13 @@ export function useSignedMutation<TParams, TResult>(
       try {
         updated = await callbacks.submit(params, signedXdr, idempotencyKey);
       } catch (err) {
+        if (!mountedRef.current) return;
         if (!isAmbiguousSubmitError(err)) throw err;
         // The response was lost, so the edit may already have committed.
         const reconciled = callbacks.reconcile
           ? await callbacks.reconcile(params).catch(() => null)
           : null;
+        if (!mountedRef.current) return;
         if (reconciled) {
           updated = reconciled;
         } else {
@@ -147,6 +148,7 @@ export function useSignedMutation<TParams, TResult>(
           updated = await callbacks.submit(params, signedXdr, idempotencyKey);
         }
       }
+      if (!mountedRef.current) return;
       if (isPendingResult(updated)) {
         // Still in flight: keep pending distinct from a confirmed update and
         // wait for confirmation before exposing the final value.
@@ -155,22 +157,13 @@ export function useSignedMutation<TParams, TResult>(
         updated = await callbacks.confirm(params, updated);
         if (isPendingResult(updated)) return;
       }
+      if (!mountedRef.current) return;
       setResult(updated);
       setStatus("confirmed");
     } catch (err) {
+      if (!mountedRef.current) return;
       setFailedStage(stage);
       setError(stageRecoveryMessage(stage, err));
-      const updated = await callbacks.submit(params, signedXdr, idempotencyKey);
-      if (!mountedRef.current) return;
-      setResult(updated);
-      setStatus("confirmed");
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not complete the operation. Check your wallet connection and try again.",
-      );
       setStatus("error");
     } finally {
       inFlightRef.current = false;

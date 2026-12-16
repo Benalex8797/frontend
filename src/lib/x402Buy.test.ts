@@ -191,7 +191,8 @@ describe("purchaseResource (#219)", () => {
 
     const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
     expect(err).toBeInstanceOf(PurchaseError);
-    expect(err.message).toBe("User declined access");
+    expect(err.code).toBe("WALLET_REJECTED");
+    expect(err.message).toMatch(/approve/i);
   });
 
   it("throws a coded not-found error when Freighter is not installed (#100)", async () => {
@@ -211,7 +212,6 @@ describe("purchaseResource (#219)", () => {
 });
 
 describe("purchaseResource delivery recovery (#348, #349)", () => {
-describe("purchaseResource price conflicts (#351)", () => {
   beforeEach(() => {
     paidFetch.mockReset();
     vi.mocked(isConnected).mockReset();
@@ -280,7 +280,13 @@ describe("parseContentDispositionFilename (#350)", () => {
   });
 });
 
-describe("purchaseResource error classification (#352)", () => {
+describe("purchaseResource price conflicts (#351)", () => {
+  beforeEach(() => {
+    paidFetch.mockReset();
+    vi.mocked(isConnected).mockReset();
+    vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
+  });
+
   it("refreshes the listing and surfaces the updated amount on a 409 conflict", async () => {
     paidFetch.mockResolvedValue(
       response(
@@ -360,10 +366,6 @@ describe("purchaseResource malformed error payloads (#354)", () => {
 
   it("classifies a wallet rejection with localized, actionable guidance", async () => {
     paidFetch.mockRejectedValue(new Error("User declined access"));
-  it("handles object-valued errors predictably", async () => {
-    paidFetch.mockResolvedValue(
-      response({ error: { code: "E_QUOTA", detail: "limit reached" } }, { ok: false, status: 402 }),
-    );
 
     const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
 
@@ -375,6 +377,24 @@ describe("purchaseResource malformed error payloads (#354)", () => {
 
   it("classifies a failed payment settlement with localized, actionable guidance", async () => {
     paidFetch.mockRejectedValue(new Error("Payment settlement failed: insufficient funds"));
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.code).toBe("SETTLEMENT_FAILED");
+    expect(err.message).toMatch(/settlement/i);
+    expect(err.message).toMatch(/fund|balance|retry/i);
+    expect(err.code).not.toBe("WALLET_REJECTED");
+  });
+
+  it("handles object-valued errors predictably", async () => {
+    paidFetch.mockResolvedValue(
+      response({ error: { code: "E_QUOTA", detail: "limit reached" } }, { ok: false, status: 402 }),
+    );
+
+    const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
+
+    expect(err).toBeInstanceOf(PurchaseError);
     expect(err.status).toBe(402);
     expect(typeof err.message).toBe("string");
     expect(err.message.length).toBeGreaterThan(0);
@@ -388,10 +408,6 @@ describe("purchaseResource malformed error payloads (#354)", () => {
     const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
 
     expect(err).toBeInstanceOf(PurchaseError);
-    expect(err.code).toBe("SETTLEMENT_FAILED");
-    expect(err.message).toMatch(/settlement/i);
-    expect(err.message).toMatch(/fund|balance|retry/i);
-    expect(err.code).not.toBe("WALLET_REJECTED");
     expect(err.status).toBe(503);
     expect(err.message).toMatch(/unavailable|try again/i);
   });

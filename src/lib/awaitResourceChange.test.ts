@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { awaitResourceChange } from "./awaitResourceChange.js";
 
-function respondMeta(body: unknown) {
-  return new Response(JSON.stringify(body), {
+function respondMeta(body: { price: string }) {
+  return new Response(JSON.stringify({ id: "res-1", accessUrl: "/resources/res-1", ...body }), {
     status: 200,
     headers: { "content-type": "application/json" },
   });

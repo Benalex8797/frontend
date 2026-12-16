@@ -16,7 +16,6 @@ import { useCatalogSync } from "./hooks/useCatalogSync.js";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.js";
 import { useWalletConnection } from "./hooks/useWalletConnection.js";
 import { useKeyboardShortcuts, type ShortcutMap } from "./hooks/useKeyboardShortcuts.js";
-import { useOptimisticOverrides } from "./hooks/useOptimisticOverrides.js";
 import { fetchRegistryStatus } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
 import { lowestPrice, priceOf, sameFilters } from "./lib/catalog.js";
@@ -109,11 +108,6 @@ function hasActiveFilters(f: CatalogFilters): boolean {
     (f.verificationStatus && f.verificationStatus !== "all") ||
     (f.resourceType && f.resourceType !== "all"),
   );
-}
-
-/** Value comparison: clearing a search creates a new but equivalent filter object. */
-function sameFilters(a: CatalogFilters, b: CatalogFilters): boolean {
-  return (Object.keys(DEFAULT_FILTERS) as (keyof CatalogFilters)[]).every((key) => a[key] === b[key]);
 }
 
 /* ─── icons ─────────────────────────────────────────────────────────────── */
@@ -210,7 +204,6 @@ export default function App() {
   /* registry stats */
   const { data: registryData } = useAsync(() => fetchRegistryStatus(), []);
 
-  const { resources, applyOverride } = useOptimisticOverrides<Resource>(rawResources);
   const resources = useMemo((): Resource[] => {
     if (!rawResources) return [];
 

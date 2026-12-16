@@ -12,6 +12,7 @@ export type BuyStatus = "idle" | "paying" | "success" | "error" | "price_changed
 export interface BuyOptions {
   /** The amount the buyer confirmed; used to detect stale quotes. */
   quotedAmount?: string | number | null;
+  currentAmount?: string;
   /** Refreshes the listing so the modal can show the updated price. */
   onRefreshListing?: () => Promise<unknown> | unknown;
 }
@@ -24,9 +25,7 @@ export interface BuyState {
   /** Settlement reference (tx hash) preserved even when delivery fails. */
   settlementRef: string | null;
   /** Structured delivery status reported by the purchase flow. */
-  deliveryStatus: PurchaseResult["deliveryStatus"] | null;
-  /** Start a purchase for the given paywalled access URL. */
-  buy: (accessUrl: string) => Promise<void>;
+  deliveryStatus: PurchaseResult["status"] | null;
   /**
    * Re-attempt delivery/re-fetch for an already-settled purchase without
    * prompting another payment.
@@ -41,7 +40,6 @@ export interface BuyState {
   /** Reset back to the idle state (e.g. when the modal closes). */
   reset: () => void;
 }
-=======
 
 /**
  * Drives a single x402 purchase: preflights the wallet network, runs the
@@ -66,15 +64,11 @@ export function useBuyResource(address: string | null): BuyState {
     currentAddress.current = address;
   }, [address]);
   const [settlementRef, setSettlementRef] = useState<string | null>(null);
-  const [deliveryStatus, setDeliveryStatus] = useState<PurchaseResult["deliveryStatus"] | null>(null);
+  const [deliveryStatus, setDeliveryStatus] = useState<PurchaseResult["status"] | null>(null);
   const [updatedAmount, setUpdatedAmount] = useState<string | number | null>(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
-  // Guards against overlapping clicks resolving out of order.
-  const inFlight = useRef(false);
   // Identifies the current purchase; changes when it is abandoned (reset or unmount).
   const runRef = useRef(0);
-  // Remembers the last paid URL so delivery can be retried without paying again.
-  const lastAccessUrl = useRef<string | null>(null);
   const lastAddress = useRef<string | null>(null);
 
   const buy = useCallback(
@@ -98,53 +92,33 @@ export function useBuyResource(address: string | null): BuyState {
       setResult(null);
       setSettlementRef(null);
       setDeliveryStatus(null);
-      lastAccessUrl.current = accessUrl;
       lastAddress.current = address;
 
       try {
         // Preflight: a wrong active network produces a confusing facilitator
         // rejection mid-flow, so catch it before asking the user to sign.
         const mismatch = await checkNetwork(expectedNetworkPassphrase());
+        if (run !== runRef.current || currentAddress.current !== initiatingAddress) return;
         if (mismatch) throw new PurchaseError(mismatch);
 
-        const purchase = await purchaseResource(accessUrl, address);
-        if (run !== runRef.current) {
+        const purchase = await purchaseResource(accessUrl, address, {
+          expectedAmount: options?.quotedAmount?.toString(),
+          currentAmount: options?.currentAmount,
+        });
+        if (run !== runRef.current || currentAddress.current !== initiatingAddress) {
           // Nothing will render this result, so no effect cleanup will release it.
           if (purchase.download) URL.revokeObjectURL(purchase.download.objectUrl);
           return;
         }
-        const purchase = await purchaseResource(accessUrl, initiatingAddress);
-        // Discard the result if the wallet changed while the purchase was in flight.
-        if (currentAddress.current !== initiatingAddress) return;
-        const purchase = await purchaseResource(accessUrl, address, {
-          quotedAmount: options?.quotedAmount ?? null,
-        });
         setResult(purchase);
-        setSettlementRef(purchase.settlementRef ?? null);
-        setDeliveryStatus(purchase.deliveryStatus ?? null);
+        if (purchase.receiptId) setReceiptId(purchase.receiptId);
+        setSettlementRef(purchase.txHash ?? null);
+        setDeliveryStatus(purchase.status ?? "success");
         setStatus("success");
       } catch (err) {
         if (run !== runRef.current) return;
         // Discard the error if the wallet changed while the purchase was in flight.
         if (currentAddress.current !== initiatingAddress) return;
-        // Preserve settlement details even when delivery fails after payment.
-        if (err instanceof PurchaseError) {
-          if (err.settlementRef) setSettlementRef(err.settlementRef);
-          if (err.deliveryStatus) setDeliveryStatus(err.deliveryStatus);
-        }
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Purchase failed. Please check that your wallet is on the correct network and has enough balance, then try again.",
-        );
-        setErrorCode(
-        const nextReceiptId =
-          purchase && typeof purchase === "object" && "receiptId" in purchase
-            ? ((purchase as { receiptId?: unknown }).receiptId as string | null | undefined) ?? null
-            : null;
-        if (nextReceiptId) setReceiptId(nextReceiptId);
-        setStatus("success");
-      } catch (err) {
         const code =
           err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
             ? (err as { code: string }).code
@@ -178,7 +152,7 @@ export function useBuyResource(address: string | null): BuyState {
           setStatus("error");
         }
       } finally {
-        if (run === runRef.current) inFlight.current = false;
+        inFlight.current = false;
       }
     },
     [address],
@@ -186,9 +160,8 @@ export function useBuyResource(address: string | null): BuyState {
 
   const retryDelivery = useCallback(async () => {
     if (inFlight.current) return;
-    const accessUrl = lastAccessUrl.current;
-    const payer = lastAddress.current ?? address;
-    if (!accessUrl || !payer) return;
+    if (!result?.recovery || !address || address !== lastAddress.current) return;
+    const run = ++runRef.current;
 
     inFlight.current = true;
     setStatus("paying");
@@ -196,16 +169,18 @@ export function useBuyResource(address: string | null): BuyState {
     setErrorCode(null);
 
     try {
-      const purchase = await purchaseResource(accessUrl, payer, { retryDelivery: true });
+      const purchase = await result.recovery.retry();
+      if (run !== runRef.current || currentAddress.current !== address) {
+        if (purchase.download) URL.revokeObjectURL(purchase.download.objectUrl);
+        return;
+      }
       setResult(purchase);
-      setSettlementRef(purchase.settlementRef ?? settlementRef);
-      setDeliveryStatus(purchase.deliveryStatus ?? null);
+      if (purchase.receiptId) setReceiptId(purchase.receiptId);
+      setDeliveryStatus(purchase.status ?? "success");
       setStatus("success");
     } catch (err) {
-      if (err instanceof PurchaseError) {
-        if (err.settlementRef) setSettlementRef(err.settlementRef);
-        if (err.deliveryStatus) setDeliveryStatus(err.deliveryStatus);
-      }
+      if (run !== runRef.current || currentAddress.current !== address) return;
+      setStatus("success");
       setError(
         err instanceof Error
           ? err.message
@@ -216,18 +191,15 @@ export function useBuyResource(address: string | null): BuyState {
           ? (err as { code: string }).code
           : null,
       );
-      setStatus("error");
     } finally {
       inFlight.current = false;
     }
-  }, [address, settlementRef]);
+  }, [address, result]);
 
   const reset = useCallback(() => {
     runRef.current += 1;
     // Only clear UI state; the in-flight guard stays set until the original
     // purchase settles so a second attempt cannot overlap it.
-    inFlight.current = false;
-    lastAccessUrl.current = null;
     lastAddress.current = null;
     setStatus("idle");
     setResult(null);
@@ -238,9 +210,22 @@ export function useBuyResource(address: string | null): BuyState {
     setUpdatedAmount(null);
     // Intentionally retain receiptId so a receipt route stays available after dismissal.
   }, []);
-=======
 
-  useEffect(() => () => { runRef.current += 1; }, []);
+  // A new payer must never inherit the previous wallet's receipt or recovery.
+  const [payer, setPayer] = useState(address);
+  if (payer !== address) {
+    setPayer(address);
+    setStatus("idle");
+    setResult(null);
+    setError(null);
+    setErrorCode(null);
+    setUpdatedAmount(null);
+    setReceiptId(null);
+    setDeliveryStatus(null);
+    setSettlementRef(null);
+  }
+
+  useEffect(() => () => { runRef.current += 1; }, [address]);
 
   // Revoke object URLs when the result changes or the component unmounts to avoid blob leaks.
   useEffect(() => {
@@ -258,10 +243,10 @@ export function useBuyResource(address: string | null): BuyState {
     errorCode,
     settlementRef,
     deliveryStatus,
+    updatedAmount,
+    receiptId,
     buy,
     retryDelivery,
     reset,
   };
-  return { status, result, error, errorCode, updatedAmount, receiptId, buy, reset };
 }
-=======
