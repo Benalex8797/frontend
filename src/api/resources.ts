@@ -1,4 +1,4 @@
-import { apiFetch, getJson, isArray, readJson } from "./http.js";
+import { apiFetch, getJson, isArray, readJson, type Validator } from "./http.js";
 
 const encodePathSegment = encodeURIComponent;
 
@@ -54,8 +54,24 @@ export interface ResourceMeta {
   accessUrl: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Preview metadata must carry a string id, price and access URL to render safely. */
+const isResourceMeta: Validator = (body) =>
+  isRecord(body) &&
+  typeof body.id === "string" &&
+  typeof body.price === "string" &&
+  typeof body.accessUrl === "string";
+
 export async function fetchResourceMeta(id: string, signal?: AbortSignal): Promise<ResourceMeta> {
-  return getJson<ResourceMeta>(`/resources/${encodePathSegment(id)}/meta`, "Failed to load resource preview", { signal });
+  return getJson<ResourceMeta>(
+    `/resources/${encodePathSegment(id)}/meta`,
+    "Failed to load resource preview",
+    { signal },
+    isResourceMeta,
+  );
 }
 
 export async function fetchCatalog(filters?: CatalogFilters, signal?: AbortSignal): Promise<unknown[]> {
