@@ -63,6 +63,21 @@ describe("wallet sessions", () => {
     expect(sessionStorage.getItem("session_token")).toBeNull();
   });
 
+  it("keeps a session beyond the timer cap until its recorded expiration", () => {
+    vi.useFakeTimers();
+    const cap = 2_147_483_647;
+    const expiresAt = Date.now() + cap + 5_000;
+    setSession({ token: "long-session", expiresAt });
+
+    vi.advanceTimersByTime(cap);
+    expect(getSessionToken()).toBe("long-session");
+    vi.advanceTimersByTime(4_999);
+    expect(getSessionToken()).toBe("long-session");
+    vi.advanceTimersByTime(1);
+    expect(getSessionToken()).toBeNull();
+    expect(sessionStorage.getItem("session_token")).toBeNull();
+  });
+
   it("restores a session only with the wallet account that authenticated it", async () => {
     vi.resetModules();
     sessionStorage.clear();

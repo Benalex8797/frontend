@@ -17,6 +17,7 @@ function writable<T>(initial: T) {
 
 const SESSION_STORAGE_KEY = 'session_token';
 const ACTIVE_WALLET_STORAGE_KEY = 'synapsvault-wallet';
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface SessionToken {
   token: string;
@@ -128,17 +129,37 @@ export function getSessionToken(): string | null {
   return currentSession.token;
 }
 
+function scheduleExpiry(): void {
+  if (expiryTimer) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  if (!currentSession) return;
+  const remaining = currentSession.expiresAt - Date.now();
+  if (!Number.isFinite(remaining) || remaining <= 0) {
+    clearSession();
+    return;
+  }
+  expiryTimer = setTimeout(() => {
+    expiryTimer = undefined;
+    if (!currentSession) return;
+    if (Date.now() >= currentSession.expiresAt) {
+      clearSession();
+      return;
+    }
+    // Delays beyond the 32-bit timer cap are rescheduled until the real expiry.
+    scheduleExpiry();
+  }, Math.min(remaining, MAX_TIMEOUT_MS));
+}
+
 export function setSession(session: SessionToken): void {
   if (!session.token.trim() || isExpired(session)) throw new SessionAuthError("Invalid or expired session");
   const address = typeof session.address === 'string' && session.address.trim() ? session.address.trim() : undefined;
   const normalized: SessionToken = address
     ? { token: session.token, expiresAt: session.expiresAt, address }
     : { token: session.token, expiresAt: session.expiresAt };
-  if (expiryTimer) clearTimeout(expiryTimer);
   currentSession = normalized;
   persistSession(normalized);
   syncStore();
-  expiryTimer = setTimeout(clearSession, Math.min(normalized.expiresAt - Date.now(), 2_147_483_647));
+  scheduleExpiry();
 }
 
 export function clearSession(): void {
