@@ -18,6 +18,10 @@ interface Props {
   filters: CatalogFilters;
   total: number;
   filtered: number;
+  /** Filters `total` and `filtered` were loaded with; null before the first load. Defaults to `filters`. */
+  countFilters?: CatalogFilters | null;
+  /** "pending": counts are from the previous query. "unavailable": the new query failed. */
+  countStatus?: "current" | "pending" | "unavailable";
   onChange: (filters: CatalogFilters) => void;
   onReset: () => void;
   /** When provided, renders a keyboard-navigable results list below the search box. */
@@ -32,6 +36,16 @@ interface Props {
   sortSlot?: React.ReactNode;
 }
 
+function isFiltered(filters: CatalogFilters): boolean {
+  return Boolean(
+    filters.search ||
+    filters.minPrice ||
+    filters.maxPrice ||
+    (filters.verificationStatus && filters.verificationStatus !== "all") ||
+    (filters.resourceType && filters.resourceType !== "all"),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // CatalogSearch
 // ---------------------------------------------------------------------------
@@ -40,6 +54,8 @@ export function CatalogSearch({
   filters,
   total,
   filtered,
+  countFilters = filters,
+  countStatus = "current",
   onChange,
   onReset,
   results,
@@ -50,12 +66,7 @@ export function CatalogSearch({
 }: Props) {
   const { t } = useTranslation();
 
-  const hasActiveFilters =
-    !!filters.search ||
-    !!filters.minPrice ||
-    !!filters.maxPrice ||
-    (filters.verificationStatus && filters.verificationStatus !== "all") ||
-    (filters.resourceType && filters.resourceType !== "all");
+  const hasActiveFilters = isFiltered(filters);
 
   // ── Keyboard navigation state ──────────────────────────────────────────────
 
@@ -175,6 +186,7 @@ export function CatalogSearch({
         </svg>
         <input
           ref={inputRef}
+          data-focus-fallback
           type="search"
           role={hasResults ? "combobox" : undefined}
           aria-label={t("catalog.search_label")}
@@ -311,15 +323,21 @@ export function CatalogSearch({
 
       {/* Count + sort share one row */}
       <div className="synapse-search__meta">
-        <span className="synapse-search__count" aria-live="polite">
-          {hasActiveFilters ? (
+        <span className="synapse-search__count" aria-live="polite" aria-busy={countStatus === "pending" || undefined}>
+          {countStatus === "pending" && (countFilters ? t("catalog.updating_previous") : t("catalog.loading_resources"))}
+          {countStatus !== "unavailable" && countFilters && (
             <>
-              <strong>{filtered}</strong> {t("catalog.filtered_of_total", { total })}
+              {" "}
+              {isFiltered(countFilters) ? (
+                <>
+                  <strong>{filtered}</strong> {t("catalog.filtered_of_total", { total })}
+                </>
+              ) : (
+                <strong>{total}</strong>
+              )}{" "}
+              {t("catalog.resources_count", { count: total })}
             </>
-          ) : (
-            <strong>{total}</strong>
-          )}{" "}
-          {t("catalog.resources_count", { count: total })}
+          )}
         </span>
         {sortSlot}
       </div>

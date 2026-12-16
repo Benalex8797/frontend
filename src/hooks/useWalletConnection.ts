@@ -104,7 +104,8 @@ export function useWalletConnection(): WalletState {
 
   // ── Account switches ──────────────────────────────────────────────────────
   // Freighter has no account-change event here, so re-read the active account
-  // whenever the window regains focus (the user usually switches in the extension).
+  // whenever the window regains focus (the user usually switches in the extension)
+  // or a background tab becomes visible, which doesn't always fire a focus event.
   useEffect(() => {
     if (status !== "connected") return;
 
@@ -125,10 +126,16 @@ export function useWalletConnection(): WalletState {
       }
     };
 
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+
     window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       cancelled = true;
       window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [status, address]);
 
@@ -139,9 +146,11 @@ export function useWalletConnection(): WalletState {
     setError(null);
     setErrorCode(null);
     setStatus("connecting");
+  const connectInFlightRef = useRef<Promise<string | null> | null>(null);
 
-    try {
-      const freighter = await loadFreighter();
+  const connect = useCallback(() => {
+    // Coalesce concurrent calls so only one Freighter permission prompt is shown.
+    if (connectInFlightRef.current) return connectInFlightRef.current;
 
       const installed = await freighter.isConnected();
       if (superseded()) return null;
@@ -158,16 +167,54 @@ export function useWalletConnection(): WalletState {
       const access = await freighter.requestAccess();
       if (superseded()) return null;
       if (access.error || !access.address) {
+    const promise = (async (): Promise<string | null> => {
+      setError(null);
+      setErrorCode(null);
+      setStatus("connecting");
+
+      try {
+        const freighter = await loadFreighter();
+
+        const installed = await freighter.isConnected();
+        if (installed.error || !installed.isConnected) {
+          setError(
+            `Freighter wallet not found. Install the Freighter browser extension from ${FREIGHTER_INSTALL_URL}, then reload this page.`,
+          );
+          setErrorCode(FREIGHTER_NOT_FOUND_CODE);
+          setStatus("error");
+          return null;
+        }
+
+        // Opens Freighter's "connect to this site" prompt if not yet allowed.
+        const access = await freighter.requestAccess();
+        if (access.error || !access.address) {
+          setError(
+            freighterErrorMessage(
+              access.error,
+              "Connection was not approved. Open Freighter, unlock it, and approve the request.",
+            ),
+          );
+          setErrorCode(null);
+          setStatus("error");
+          return null;
+        }
+
+        writeStored(access.address);
+        setAddress(access.address);
+        setStatus("connected");
+        return access.address;
+      } catch (err) {
         setError(
           freighterErrorMessage(
-            access.error,
-            "Connection was not approved. Open Freighter, unlock it, and approve the request.",
+            err,
+            "Failed to connect wallet. Make sure Freighter is installed and unlocked, then try again.",
           ),
         );
-        setErrorCode(null);
+        setErrorCode(isFreighterNotFoundError(err) ? FREIGHTER_NOT_FOUND_CODE : null);
         setStatus("error");
         return null;
       }
+    })();
 
       writeStored(access.address);
       setAddress(access.address);
@@ -185,6 +232,11 @@ export function useWalletConnection(): WalletState {
       setStatus("error");
       return null;
     }
+    connectInFlightRef.current = promise;
+    void promise.finally(() => {
+      if (connectInFlightRef.current === promise) connectInFlightRef.current = null;
+    });
+    return promise;
   }, []);
 
   // ── Disconnect ────────────────────────────────────────────────────────────

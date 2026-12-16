@@ -15,6 +15,7 @@
     "nav_marketplace": "Mercado",
     "nav_creator": "Creador",
     "nav_label": "Navegación principal",
+    "current_section": "Sección actual: {{section}}",
     "toggle_menu": "Alternar menú",
     "publish_resource": "Publicar recurso",
     "registry_onchain_one": "{{count}} recurso en cadena",
@@ -38,7 +39,13 @@
     "stat_onchain": "Registro en cadena",
     "stat_from": "Precio más bajo",
     "copy_address": "Copiar dirección de la billetera",
-    "address_copied": "Dirección de la billetera copiada"
+    "address_copied": "Dirección de la billetera copiada",
+    "sign_in": "Iniciar sesión",
+    "sign_out": "Cerrar sesión",
+    "signed_in": "Sesión iniciada",
+    "signin_failed": "No se pudo iniciar sesión. Inténtelo de nuevo.",
+    "session_expired_title": "Su sesión ha caducado",
+    "session_expired_body": "Vuelva a iniciar sesión con su billetera para continuar en esta página."
   },
   "catalog": {
     "empty_title": "El catálogo está vacío",
@@ -71,6 +78,9 @@
     "stale_banner_title": "Sin conexión — el catálogo puede estar desactualizado.",
     "stale_banner_with_time": "Mostrando el catálogo en caché de {{time}}. Conéctese para actualizar.",
     "stale_banner_no_time": "Mostrando el catálogo en caché. Conéctese para actualizar.",
+    "refresh_failed": "No se pudo actualizar el catálogo.",
+    "refresh_failed_hint": "Mostrando los últimos recursos cargados. Compruebe su conexión e inténtelo de nuevo.",
+    "updating_previous": "Actualizando… resultados anteriores:",
     "by_publisher": "por {{name}}",
     "view_tx": "Ver tx",
     "off_chain": "fuera de cadena",
@@ -158,7 +168,8 @@
   },
   "language": {
     "switch_to": "English",
-    "label": "Idioma"
+    "label": "Idioma",
+    "load_failed": "No se pudo cargar ese idioma. Inténtelo de nuevo."
   },
   "status": {
     "verified": "Verificado",
@@ -224,7 +235,40 @@
     "view_transaction": "Ver transacción en Stellar Explorer",
     "settlement_no_hash": "Liquidación confirmada. El hash de transacción no está disponible para este pago.",
     "try_again": "Intentar de nuevo",
-    "copy_access_url": "Copiar URL de acceso en su lugar"
+    "copy_access_url": "Copiar URL de acceso en su lugar",
+    "delivery_missing_url": "Su pago se liquidó, pero la respuesta no incluyó una URL de entrega utilizable. No necesita pagar de nuevo: use la referencia de liquidación a continuación para recuperar su archivo.",
+    "delivery_failed": "Su pago se liquidó, pero la descarga del archivo se interrumpió. No necesita pagar de nuevo: conserve la referencia de liquidación a continuación y vuelva a intentar la entrega.",
+    "settlement_reference": "Referencia de liquidación",
+    "recover_delivery": "Recuperar entrega",
+    "retry_delivery": "Reintentar descarga",
+    "wallet_rejected_title": "Pago cancelado en su billetera",
+    "wallet_rejected_description": "Rechazó la solicitud de firma en Freighter, por lo que no se envió ningún pago. No se realizó ningún cargo.",
+    "wallet_rejected_hint": "Haga clic en «Pagar» de nuevo y apruebe la solicitud en Freighter para completar la compra.",
+    "settlement_failed_title": "La liquidación del pago falló",
+    "settlement_failed_description": "Su billetera firmó el pago, pero la liquidación no se completó en la red Stellar.",
+    "settlement_failed_hint": "Verifique que su billetera tenga USDC suficiente y esté conectada a la red correcta, luego inténtelo de nuevo. Si el problema persiste, revise la transacción en Stellar Explorer."
+    "price_conflict_title": "El precio ha cambiado",
+    "price_conflict_description": "El precio de este recurso cambió de {{previousPrice}} a {{updatedPrice}} USDC. Revise el monto actualizado antes de continuar.",
+    "price_conflict_confirm": "Confirmar {{price}} USDC",
+    "price_conflict_refresh": "Actualizar publicación",
+    "price_conflict_refreshing": "Actualizando publicación…",
+    "price_conflict_refresh_failed": "No se pudo actualizar la publicación. Inténtelo de nuevo.",
+    "quote_changed_title": "La cotización ha cambiado",
+    "quote_changed_description": "La cotización del pago cambió de {{previousAmount}} a {{updatedAmount}} USDC. Confirme el nuevo monto antes de firmar.",
+    "quote_changed_confirm": "Confirmar {{amount}} USDC",
+    "quote_changed_cancel": "Cancelar",
+    "error_fallback_400": "La solicitud de pago no fue válida. Revise los detalles e inténtelo de nuevo.",
+    "error_fallback_401": "Su billetera no está autorizada para este pago. Vuelva a conectar Freighter e inténtelo de nuevo.",
+    "error_fallback_402": "El pago no fue aceptado. Revise el monto y su saldo de USDC e inténtelo de nuevo.",
+    "error_fallback_403": "No tiene permiso para completar este pago.",
+    "error_fallback_404": "El recurso ya no está disponible. Actualice el catálogo e inténtelo de nuevo.",
+    "error_fallback_409": "El estado del recurso cambió durante el pago. Actualice la publicación e inténtelo de nuevo.",
+    "error_fallback_429": "Demasiadas solicitudes. Espere un momento e inténtelo de nuevo.",
+    "error_fallback_500": "El servidor de pagos encontró un error. Inténtelo de nuevo en unos momentos.",
+    "error_fallback_502": "El servidor de pagos no está disponible temporalmente. Inténtelo de nuevo en unos momentos.",
+    "error_fallback_503": "El servicio de pagos no está disponible en este momento. Inténtelo de nuevo más tarde.",
+    "error_fallback_default": "No se pudo completar el pago. Inténtelo de nuevo.",
+    "view_receipt": "Ver recibo"
   },
   "publish": {
     "title": "Publicar un recurso",
@@ -391,6 +435,11 @@
     "no_integrity": "No hay un ancla de integridad disponible para este recurso.",
     "copy": "Copiar",
     "copy_access_url": "Copiar URL de acceso",
+    "copy_link": "Copiar enlace",
+    "link_copied": "Enlace de la vista previa copiado al portapapeles",
+    "removed_title": "Este recurso ya no está disponible",
+    "removed_body": "Es posible que su editor lo haya retirado.",
+    "back_to_catalog": "Explorar el catálogo",
     "buy": "Comprar {{price}} USDC"
   },
   "pwa": {
