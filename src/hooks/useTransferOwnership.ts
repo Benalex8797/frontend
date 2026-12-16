@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import { prepareTransferOwnership, submitTransferOwnership } from "../api/resources.js";
+import {
+  prepareTransferOwnership,
+  submitTransferOwnership,
+  type TransferOwnershipResult,
+} from "../api/resources.js";
+import { awaitResourceChange } from "../lib/awaitResourceChange.js";
 import { useSignedMutation } from "./useSignedMutation.js";
 
 export function useTransferOwnership(resourceId: string, apiKey: string) {
@@ -9,12 +14,24 @@ export function useTransferOwnership(resourceId: string, apiKey: string) {
         prepareTransferOwnership(resourceId, newCreator, apiKey, idempotencyKey),
       submit: (newCreator: string, signedXdr: string, idempotencyKey: string) =>
         submitTransferOwnership(resourceId, signedXdr, newCreator, apiKey, idempotencyKey),
+      reconcile: async (newCreator: string): Promise<TransferOwnershipResult | null> => {
+        try {
+          const meta = await awaitResourceChange(
+            resourceId,
+            (m) => m.publisherWallet === newCreator,
+            { attempts: 1 },
+          );
+          return { id: resourceId, newCreator: meta.publisherWallet, status: "confirmed" };
+        } catch {
+          return null;
+        }
+      },
     }),
     [resourceId, apiKey],
   );
 
   const { status, result, error, networkWarning, execute } =
-    useSignedMutation<string, { newCreator: string }>(callbacks);
+    useSignedMutation<string, TransferOwnershipResult>(callbacks);
 
   async function transferOwnership(newCreator: string) {
     await execute(newCreator);

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { ApiError } from "../api/http.js";
 import { checkNetwork } from "./useNetworkCheck.js";
 import { signWithFreighter } from "../lib/freighter.js";
 import { newIdempotencyKey } from "../lib/idempotency.js";
@@ -13,6 +14,20 @@ interface PrepareResult {
 interface SignedMutationCallbacks<TParams, TResult> {
   prepare: (params: TParams, idempotencyKey: string) => Promise<PrepareResult>;
   submit: (params: TParams, signedXdr: string, idempotencyKey: string) => Promise<TResult>;
+  /**
+   * Resolve the committed result for an ambiguous submit (for example a lost
+   * response) from backend state. Return null when the change is not visible
+   * yet so the hook can retry the same logical intent.
+   */
+  reconcile?: (params: TParams) => Promise<TResult | null>;
+}
+
+/** Failures where the request may have reached the backend before the response was lost. */
+function isAmbiguousSubmitError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.kind === "unreachable" || (err.kind === "http" && (err.status ?? 0) >= 500))
+  );
 }
 
 /**
@@ -69,7 +84,22 @@ export function useSignedMutation<TParams, TResult>(
 
       // Step 3 — submit signed XDR and sync DB
       setStatus("submitting");
-      const updated = await callbacks.submit(params, signedXdr, idempotencyKey);
+      let updated: TResult;
+      try {
+        updated = await callbacks.submit(params, signedXdr, idempotencyKey);
+      } catch (err) {
+        if (!isAmbiguousSubmitError(err)) throw err;
+        // The response was lost, so the edit may already have committed.
+        const reconciled = callbacks.reconcile
+          ? await callbacks.reconcile(params).catch(() => null)
+          : null;
+        if (reconciled) {
+          updated = reconciled;
+        } else {
+          // Retry the same logical intent: same signed XDR, same idempotency key.
+          updated = await callbacks.submit(params, signedXdr, idempotencyKey);
+        }
+      }
       setResult(updated);
       setStatus("confirmed");
     } catch (err) {

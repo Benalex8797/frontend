@@ -207,7 +207,7 @@ export async function submitTransferOwnership(
   newCreator: string,
   apiKey: string,
   idempotencyKey?: string,
-): Promise<{ id: string; newCreator: string; status: string }> {
+): Promise<TransferOwnershipResult> {
   const body = JSON.stringify({ signedXdr, newCreator });
   const res = await signedFetch(`/resources/${encodePathSegment(resourceId)}/ownership`, apiKey, {
     method: "POST",
@@ -272,13 +272,31 @@ export async function publishFileResource(
   return readJson(res, "Failed to publish resource");
 }
 
+/**
+ * Submit result contract: a confirmed (200) response carries the final value,
+ * while a pending (202) response carries only the in-flight txHash.
+ */
+export interface SetPriceResult {
+  id: string;
+  status: string;
+  price?: string;
+  txHash?: string;
+}
+
+export interface TransferOwnershipResult {
+  id: string;
+  status: string;
+  newCreator?: string;
+  txHash?: string;
+}
+
 export async function submitSetPrice(
   resourceId: string,
   signedXdr: string,
   price: string,
   apiKey: string,
   idempotencyKey?: string,
-): Promise<{ id: string; price: string; status: string }> {
+): Promise<SetPriceResult> {
   const body = JSON.stringify({ signedXdr, price });
   const res = await signedFetch(`/resources/${encodePathSegment(resourceId)}/price`, apiKey, {
     method: "POST",

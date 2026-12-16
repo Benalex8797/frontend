@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useSignedMutation } from "./useSignedMutation.js";
+import { ApiError } from "../api/http.js";
 import { signWithFreighter } from "../lib/freighter.js";
 import { checkNetwork } from "./useNetworkCheck.js";
 
@@ -220,6 +221,96 @@ describe("useSignedMutation", () => {
     expect(mockedCheckNetwork).toHaveBeenCalledTimes(2);
     expect(mockedSignWithFreighter).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  describe("ambiguous submit results", () => {
+    it("reconciles a committed edit after a lost submit response", async () => {
+      const prepare = vi.fn().mockResolvedValue(PREPARED);
+      const submit = vi.fn().mockRejectedValue(new ApiError("Lost response", "unreachable"));
+      const reconcile = vi.fn().mockResolvedValue({ price: "3.00", status: "confirmed" });
+      mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
+
+      const { result } = renderHook(() =>
+        useSignedMutation<string, { price: string; status: string }>({ prepare, submit, reconcile }),
+      );
+
+      await act(async () => {
+        await result.current.execute(PARAMS);
+      });
+
+      expect(result.current.status).toBe("confirmed");
+      expect(result.current.result).toEqual({ price: "3.00", status: "confirmed" });
+      expect(reconcile).toHaveBeenCalledWith(PARAMS);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries the same logical intent when the edit is not committed yet", async () => {
+      const prepare = vi.fn().mockResolvedValue(PREPARED);
+      const submit = vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError("Lost response", "unreachable"))
+        .mockResolvedValueOnce({ price: "3.00", status: "confirmed" });
+      const reconcile = vi.fn().mockResolvedValue(null);
+      mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
+
+      const { result } = renderHook(() =>
+        useSignedMutation<string, { price: string; status: string }>({ prepare, submit, reconcile }),
+      );
+
+      await act(async () => {
+        await result.current.execute(PARAMS);
+      });
+
+      expect(result.current.status).toBe("confirmed");
+      expect(result.current.result).toEqual({ price: "3.00", status: "confirmed" });
+      expect(reconcile).toHaveBeenCalledWith(PARAMS);
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(submit.mock.calls[1][0]).toBe(PARAMS);
+      expect(submit.mock.calls[1][1]).toBe(SIGNED_XDR);
+      expect(submit.mock.calls[1][2]).toBe(submit.mock.calls[0][2]);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(mockedSignWithFreighter).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries with the same idempotency key when no reconciliation is available", async () => {
+      const prepare = vi.fn().mockResolvedValue(PREPARED);
+      const submit = vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError("Gateway timeout", "unreachable", 504))
+        .mockResolvedValueOnce({ price: "4.00", status: "confirmed" });
+      mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
+
+      const { result } = renderHook(() =>
+        useSignedMutation<string, { price: string; status: string }>({ prepare, submit }),
+      );
+
+      await act(async () => {
+        await result.current.execute(PARAMS);
+      });
+
+      expect(result.current.status).toBe("confirmed");
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(submit.mock.calls[1][2]).toBe(submit.mock.calls[0][2]);
+    });
+
+    it("does not retry a definitive submit rejection", async () => {
+      const prepare = vi.fn().mockResolvedValue(PREPARED);
+      const submit = vi.fn().mockRejectedValue(new ApiError("Invalid price", "http", 400));
+      const reconcile = vi.fn();
+      mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
+
+      const { result } = renderHook(() =>
+        useSignedMutation<string, { price: string; status: string }>({ prepare, submit, reconcile }),
+      );
+
+      await act(async () => {
+        await result.current.execute(PARAMS);
+      });
+
+      expect(result.current.status).toBe("error");
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(reconcile).not.toHaveBeenCalled();
+    });
   });
 
   describe("rejection boundaries", () => {
