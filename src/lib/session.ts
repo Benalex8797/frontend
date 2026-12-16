@@ -1,4 +1,4 @@
-import { setTokenProvider } from '../api/http.js';
+import { setTokenProvider, setUnauthorizedHandler } from '../api/http.js';
 
 type Subscriber<T> = (value: T) => void;
 interface Readable<T> { subscribe: (subscriber: Subscriber<T>) => () => void }
@@ -16,25 +16,32 @@ function writable<T>(initial: T) {
 }
 
 const SESSION_STORAGE_KEY = 'session_token';
+const ACTIVE_WALLET_STORAGE_KEY = 'synapsvault-wallet';
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface SessionToken {
   token: string;
   expiresAt: number;
+  /** Wallet address that authenticated this session, when known. */
+  address?: string;
 }
 
 export interface AuthState {
   authenticated: boolean;
   token: string | null;
   expiresAt: number | null;
+  address: string | null;
 }
 
 let currentSession: SessionToken | null = null;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let authGeneration = 0;
 
 const authStore = writable<AuthState>({
   authenticated: false,
   token: null,
   expiresAt: null,
+  address: null,
 });
 
 function isExpired(session: SessionToken): boolean {
@@ -54,6 +61,16 @@ function persistSession(session: SessionToken | null): void {
   }
 }
 
+function readActiveWalletAddress(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const stored = localStorage.getItem(ACTIVE_WALLET_STORAGE_KEY);
+    return stored && stored.trim() ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadPersistedSession(): SessionToken | null {
   if (typeof sessionStorage === 'undefined') return null;
   try {
@@ -64,11 +81,18 @@ function loadPersistedSession(): SessionToken | null {
       !parsed ||
       typeof parsed.token !== 'string' ||
       !parsed.token.trim() ||
-      typeof parsed.expiresAt !== 'number'
+      typeof parsed.expiresAt !== 'number' ||
+      typeof parsed.address !== 'string' ||
+      !parsed.address.trim()
     ) {
       return null;
     }
     if (isExpired(parsed)) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    const activeWallet = readActiveWalletAddress();
+    if (activeWallet && activeWallet !== parsed.address) {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
       return null;
     }
@@ -84,12 +108,14 @@ function syncStore(): void {
       authenticated: true,
       token: currentSession.token,
       expiresAt: currentSession.expiresAt,
+      address: currentSession.address ?? null,
     });
   } else {
     authStore.set({
       authenticated: false,
       token: null,
       expiresAt: null,
+      address: null,
     });
   }
 }
@@ -103,16 +129,41 @@ export function getSessionToken(): string | null {
   return currentSession.token;
 }
 
+function scheduleExpiry(): void {
+  if (expiryTimer) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  if (!currentSession) return;
+  const remaining = currentSession.expiresAt - Date.now();
+  if (!Number.isFinite(remaining) || remaining <= 0) {
+    clearSession();
+    return;
+  }
+  expiryTimer = setTimeout(() => {
+    expiryTimer = undefined;
+    if (!currentSession) return;
+    if (Date.now() >= currentSession.expiresAt) {
+      clearSession();
+      return;
+    }
+    // Delays beyond the 32-bit timer cap are rescheduled until the real expiry.
+    scheduleExpiry();
+  }, Math.min(remaining, MAX_TIMEOUT_MS));
+}
+
 export function setSession(session: SessionToken): void {
   if (!session.token.trim() || isExpired(session)) throw new SessionAuthError("Invalid or expired session");
-  if (expiryTimer) clearTimeout(expiryTimer);
-  currentSession = session;
-  persistSession(session);
+  const address = typeof session.address === 'string' && session.address.trim() ? session.address.trim() : undefined;
+  const normalized: SessionToken = address
+    ? { token: session.token, expiresAt: session.expiresAt, address }
+    : { token: session.token, expiresAt: session.expiresAt };
+  currentSession = normalized;
+  persistSession(normalized);
   syncStore();
-  expiryTimer = setTimeout(clearSession, Math.min(session.expiresAt - Date.now(), 2_147_483_647));
+  scheduleExpiry();
 }
 
 export function clearSession(): void {
+  authGeneration += 1;
   if (expiryTimer) clearTimeout(expiryTimer);
   expiryTimer = undefined;
   currentSession = null;
@@ -122,6 +173,23 @@ export function clearSession(): void {
 
 export function isAuthenticated(): boolean {
   return getSessionToken() !== null;
+}
+
+/** Wallet address that authenticated the active session, if recorded. */
+export function getSessionAddress(): string | null {
+  if (!getSessionToken()) return null;
+  return currentSession?.address ?? null;
+}
+
+/**
+ * Whether the active session may be used with the given active wallet account.
+ * Sessions bound to another account require fresh authentication.
+ */
+export function isSessionCompatibleWithWallet(address: string | null | undefined): boolean {
+  if (!getSessionToken()) return false;
+  const boundAddress = currentSession?.address;
+  if (!boundAddress || !address) return true;
+  return boundAddress === address;
 }
 
 export const authState: Readable<AuthState> = {
@@ -163,12 +231,21 @@ export async function authenticateWithWallet(
   signChallenge: (challenge: string) => Promise<string>,
   api: SessionApi
 ): Promise<SessionToken> {
+  const generation = authGeneration;
+  const ensureStillSigningIn = () => {
+    if (generation !== authGeneration) {
+      throw new SessionAuthError('Sign-in was cancelled because you signed out.');
+    }
+  };
+
   const challengeResponse = await api.requestChallenge(address);
+  ensureStillSigningIn();
   if (!challengeResponse?.challenge || !Number.isFinite(challengeResponse.expiresAt) || challengeResponse.expiresAt <= Date.now()) {
     throw new SessionAuthError('Failed to obtain authentication challenge');
   }
 
   const signature = await signChallenge(challengeResponse.challenge);
+  ensureStillSigningIn();
 
   // The wallet prompt can stay open past the challenge's lifetime. Never spend
   // an expired one-time challenge: ask for a fresh sign-in instead.
@@ -185,6 +262,7 @@ export async function authenticateWithWallet(
     challenge: challengeResponse.challenge,
     signature,
   });
+  ensureStillSigningIn();
 
   if (
     !exchangeResponse ||
@@ -197,6 +275,7 @@ export async function authenticateWithWallet(
   const session: SessionToken = {
     token: exchangeResponse.token,
     expiresAt: exchangeResponse.expiresAt,
+    address,
   };
 
   setSession(session);
@@ -209,3 +288,8 @@ if (currentSession) setSession(currentSession);
 else syncStore();
 
 setTokenProvider(getSessionToken);
+// A 401 from the API means the server no longer accepts the session: clear it
+// so the gated page prompts for authentication while keeping its route/state.
+setUnauthorizedHandler(() => {
+  if (currentSession) clearSession();
+});
