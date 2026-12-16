@@ -71,6 +71,7 @@
     "stale_banner_title": "Sin conexión — el catálogo puede estar desactualizado.",
     "stale_banner_with_time": "Mostrando el catálogo en caché de {{time}}. Conéctese para actualizar.",
     "stale_banner_no_time": "Mostrando el catálogo en caché. Conéctese para actualizar.",
+    "updating_previous": "Actualizando… resultados anteriores:",
     "by_publisher": "por {{name}}",
     "view_tx": "Ver tx",
     "off_chain": "fuera de cadena",
@@ -391,6 +392,11 @@
     "no_integrity": "No hay un ancla de integridad disponible para este recurso.",
     "copy": "Copiar",
     "copy_access_url": "Copiar URL de acceso",
+    "copy_link": "Copiar enlace",
+    "link_copied": "Enlace de la vista previa copiado al portapapeles",
+    "removed_title": "Este recurso ya no está disponible",
+    "removed_body": "Es posible que su editor lo haya retirado.",
+    "back_to_catalog": "Explorar el catálogo",
     "buy": "Comprar {{price}} USDC"
   },
   "pwa": {

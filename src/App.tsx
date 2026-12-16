@@ -15,8 +15,11 @@ import { useCatalog } from "./hooks/useCatalog.js";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.js";
 import { useWalletConnection } from "./hooks/useWalletConnection.js";
 import { useKeyboardShortcuts, type ShortcutMap } from "./hooks/useKeyboardShortcuts.js";
+import { useOptimisticOverrides } from "./hooks/useOptimisticOverrides.js";
 import { fetchRegistryStatus } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
+import { lowestPrice, priceOf, sameFilters } from "./lib/catalog.js";
+import { buildPreviewLink, readPreviewId, syncPreviewId } from "./lib/previewLink.js";
 import { loadLocale } from "./i18n/config.js";
 import { authenticateWithWallet, getSessionToken, clearSession, authState } from "./lib/session.js";
 import { sessionApi } from "./api/session.js";
@@ -43,8 +46,8 @@ type ActiveModal =
   | { kind: "editPrice";          resource: Resource }
   | { kind: "transferOwnership";  resource: Resource }
   | { kind: "register";           resource: Resource }
-  | { kind: "preview";            resource: Resource }
-  | { kind: "buy";                resource: Resource }
+  | { kind: "preview";            resourceId: string }
+  | { kind: "buy";                resource: Pick<Resource, "title" | "price" | "walletAddress" | "accessUrl"> }
   | null;
 
 type Tab = "catalog" | "dashboard" | "analytics" | "leaderboard" | "purchases" | "agent";
@@ -56,11 +59,6 @@ const SORT_OPTIONS: { value: SortKey; labelKey: string }[] = [
   { value: "price_desc", labelKey: "catalog.sort_price_desc" },
   { value: "title", labelKey: "catalog.sort_title" },
 ];
-
-const priceOf = (r: Resource) => {
-  const n = Number.parseFloat(r.price);
-  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
-};
 
 /** Client-side ordering; "featured" keeps the server's order. */
 function sortResources(list: Resource[], sort: SortKey): Resource[] {
@@ -147,12 +145,15 @@ function LazyModalFallback() {
    App
 ═══════════════════════════════════════════════════════════════════════════ */
 export default function App() {
-  const [activeModal, setActiveModal]   = useState<ActiveModal>(null);
+  const [activeModal, setActiveModal]   = useState<ActiveModal>(() => {
+    // A shared link (?preview=<id>) opens its preview over the catalog.
+    const resourceId = readPreviewId();
+    return resourceId ? { kind: "preview", resourceId } : null;
+  });
   const [toast, setToast]               = useState<{ id: number; message: string; fallbackUrl?: string } | null>(null);
   /** Monotonic counter so consecutive identical notifications still get a fresh toast identity. */
   const toastIdRef                     = useRef(0);
   const [filters, setFilters]           = useState<CatalogFilters>(DEFAULT_FILTERS);
-  const [overrides, setOverrides]       = useState<Record<string, { source: Resource[] | null; patch: Partial<Resource> }>>({});
   const [tab, setTab]                   = useState<Tab>("catalog");
   const [showPublish, setShowPublish]   = useState(false);
   const [sidebarOpen, setSidebarOpen]   = useState(false);
@@ -187,12 +188,7 @@ export default function App() {
   /* registry stats */
   const { data: registryData } = useAsync(() => fetchRegistryStatus(), []);
 
-  const resources = useMemo((): Resource[] => {
-    if (!rawResources) return [];
-    
-    // A fresh server response supersedes optimistic edits from the previous response.
-    return rawResources.map((r) => ({ ...r, ...(overrides[r.id]?.source === rawResources ? overrides[r.id].patch : {}) }));
-  }, [rawResources, overrides]);
+  const { resources, applyOverride } = useOptimisticOverrides<Resource>(rawResources);
 
   useEffect(() => {
     if (resourcesStatus !== "success" || !loadedFilters || hasActiveFilters(loadedFilters)) return;
@@ -215,20 +211,18 @@ export default function App() {
 
   const heroStats = useMemo(() => {
     const list = unfiltered ?? resources;
-    const prices = list.map(priceOf).filter(Number.isFinite);
-    const lowest = prices.length ? list.find((r) => priceOf(r) === Math.min(...prices))?.price ?? null : null;
     return {
       listings: list.length,
       verified: list.filter((r) => r.verificationStatus === "verified").length,
-      lowest,
+      lowest: lowestPrice(list),
     };
   }, [unfiltered, resources]);
 
-  const applyOverride = useCallback((id: string, patch: Partial<Resource>) => {
-    setOverrides((prev) => ({ ...prev, [id]: { source: rawResources, patch: { ...(prev[id]?.source === rawResources ? prev[id].patch : {}), ...patch } } }));
-  }, [rawResources]);
-
   const closeModal = useCallback(() => setActiveModal(null), []);
+
+  // Keep the address bar shareable while a preview is open, and clean after it closes.
+  const previewId = activeModal?.kind === "preview" ? activeModal.resourceId : null;
+  useEffect(() => syncPreviewId(previewId), [previewId]);
   const dismissToast = useCallback(() => setToast(null), []);
   const closeShortcutsHelp = useCallback(() => setShowShortcutsHelp(false), []);
 
@@ -238,10 +232,10 @@ export default function App() {
     setToast({ id: toastIdRef.current, message, fallbackUrl });
   }, []);
 
-  const handleCopyUrl = useCallback(async (url: string) => {
+  const handleCopyUrl = useCallback(async (url: string, copiedMessage = t("catalog.url_copied")) => {
     try {
       await navigator.clipboard.writeText(url);
-      showToast(t("catalog.url_copied"));
+      showToast(copiedMessage);
     } catch {
       showToast(t("catalog.copy_this_url"), url);
     }
@@ -316,6 +310,9 @@ export default function App() {
   // skeletons on the very first load.
   const isRefreshing  = resourcesStatus === "loading" || filters !== debouncedFilters;
   const isFirstLoad   = (resourcesStatus === "idle" || resourcesStatus === "loading") && !rawResources;
+  // Counts describe the loaded query, which can lag behind (or outlive) the requested one.
+  const countsCurrent = loadedFilters !== null && sameFilters(loadedFilters, filters);
+  const countStatus   = countsCurrent ? "current" : isRefreshing || resourcesStatus === "idle" ? "pending" : "unavailable";
   const registryCount = registryData?.resourceCount ?? null;
   const filtersActive = hasActiveFilters(debouncedFilters);
 
@@ -564,7 +561,7 @@ export default function App() {
       <div className="synapse-resource-grid" aria-busy={isRefreshing}>
         {sortedResources.map((r) => (
           <ResourceCard key={r.id} resource={r}
-            onPreview={(res) => setActiveModal({ kind: "preview", resource: res })}
+            onPreview={(res) => setActiveModal({ kind: "preview", resourceId: res.id })}
             onBuy={(res) => setActiveModal({ kind: "buy", resource: res })} />
         ))}
       </div>
@@ -611,6 +608,8 @@ export default function App() {
         filters={filters}
         total={unfiltered?.length ?? resources.length}
         filtered={resources.length}
+        countFilters={loadedFilters}
+        countStatus={countStatus}
         onChange={setFilters}
         onReset={() => setFilters(DEFAULT_FILTERS)}
         searchInputRef={searchInputRef}
@@ -686,9 +685,14 @@ export default function App() {
       {/* ── Modals ──────────────────────────────────────────────────────── */}
       {activeModal?.kind === "preview" && (
         <Suspense fallback={<LazyModalFallback />}>
-          <ResourcePreviewModal resourceId={activeModal.resource.id}
-            onClose={closeModal} onCopyUrl={handleCopyUrl}
-            onBuy={() => setActiveModal({ kind: "buy", resource: activeModal.resource })} />
+          <ResourcePreviewModal resourceId={activeModal.resourceId}
+            onClose={closeModal} onCopyUrl={(url) => void handleCopyUrl(url)}
+            onCopyLink={() => void handleCopyUrl(buildPreviewLink(activeModal.resourceId), t("preview.link_copied"))}
+            onBuy={(meta) => setActiveModal({
+              kind: "buy",
+              // A shared link can point at a listing outside the loaded catalog.
+              resource: resources.find((r) => r.id === meta.id) ?? { ...meta, walletAddress: meta.publisherWallet },
+            })} />
         </Suspense>
       )}
       {activeModal?.kind === "buy" && (
