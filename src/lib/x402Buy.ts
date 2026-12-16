@@ -91,12 +91,39 @@ export interface PurchaseResult {
   url?: string;
   /** Receipt details echoed by the server (link resources). */
   receipt?: PurchaseReceipt;
+  /** Receipt ID echoed by the server, kept so the UI can link to it later. */
+  receiptId?: string;
   /** Object URL + filename for file resources the buyer can download. */
   download?: { objectUrl: string; filename: string };
   /** On-chain settlement tx hash, when the facilitator reported one. */
   txHash?: string;
   /** Stellar Explorer link for `txHash`, when available. */
   explorerUrl?: string;
+}
+
+/** Error code raised when the listing price no longer matches the quoted amount. */
+export const PRICE_CHANGED_CODE = "PRICE_CHANGED";
+
+export interface PurchaseOptions {
+  /** Amount the buyer confirmed (e.g. "0.50"). When provided, it is verified before signing. */
+  expectedAmount?: string;
+  /**
+   * Re-fetch the listing to obtain its current amount. Invoked on a 409 price
+   * conflict so the UI can show the updated amount for confirmation.
+   */
+  refreshListing?: () => Promise<{ amount?: string } | undefined>;
+  /** Current listing amount, when the caller already knows it. */
+  currentAmount?: string;
+}
+
+/** A price-conflict error carrying the updated amount so the UI can re-confirm. */
+export class PriceChangedError extends PurchaseError {
+  readonly updatedAmount?: string;
+  constructor(message: string, updatedAmount?: string, status?: number) {
+    super(message, status, PRICE_CHANGED_CODE);
+    this.name = "PriceChangedError";
+    this.updatedAmount = updatedAmount;
+  }
 }
 
 /** A purchase failure carrying the HTTP status and optional error code so the UI can be specific. */
@@ -133,6 +160,70 @@ function describeFailure(status: number, detail?: string): string {
   return detail ?? `Purchase failed (HTTP ${status}).`;
 }
 
+/** Normalize an error field that may be a string, object, or missing. */
+function errorDetailFrom(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const key of ["message", "error", "detail", "code"]) {
+      const candidate = obj[key];
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        return candidate.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Defensively read an error payload from a failed response. Handles empty
+ * bodies, invalid JSON, and object-valued `error` fields without throwing.
+ */
+async function readErrorDetail(res: Response): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return undefined;
+  }
+  if (!text || text.trim().length === 0) return undefined;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === "object") {
+      const obj = parsed as Record<string, unknown>;
+      return (
+        errorDetailFrom(obj.error) ??
+        errorDetailFrom(obj.message) ??
+        errorDetailFrom(obj.detail)
+      );
+    }
+    return errorDetailFrom(parsed);
+  } catch {
+    // Not JSON — fall back to the raw text when it looks like a message.
+    const trimmed = text.trim();
+    return trimmed.length > 0 && trimmed.length <= 500 ? trimmed : undefined;
+  }
+}
+
+/** Extract an updated amount from a 409 payload, if present. */
+function amountFromPayload(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const obj = payload as Record<string, unknown>;
+  for (const key of ["amount", "currentAmount", "updatedAmount", "price"]) {
+    const candidate = obj[key];
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      return String(candidate);
+    }
+  }
+  return undefined;
+}
+
 function filenameFromDisposition(disposition: string | null, fallback: string): string {
   if (!disposition) return fallback;
   const match = /filename="?([^"]+)"?/.exec(disposition);
@@ -150,10 +241,25 @@ function filenameFromDisposition(disposition: string | null, fallback: string): 
 export async function purchaseResource(
   accessUrl: string,
   address: string,
+  options: PurchaseOptions = {},
 ): Promise<PurchaseResult> {
   if (!(await isFreighterInstalled())) {
     throw new PurchaseError(FREIGHTER_NOT_FOUND, undefined, FREIGHTER_NOT_FOUND_CODE);
   }
+
+  // Verify the quoted amount against the current listing before authorizing a
+  // payment. A mismatch returns the buyer to confirmation without a wallet prompt.
+  if (options.expectedAmount != null && options.currentAmount != null) {
+    const expected = options.expectedAmount.trim();
+    const current = options.currentAmount.trim();
+    if (expected !== current) {
+      throw new PriceChangedError(
+        `The price changed from ${expected} to ${current}. Confirm the updated amount before paying.`,
+        current,
+      );
+    }
+  }
+
   const preset = resolveNetworkPreset();
   const signer = createFreighterSigner(address, preset.networkPassphrase);
   const client = new x402Client().register(
@@ -181,11 +287,23 @@ export async function purchaseResource(
   }
 
   if (!res.ok) {
-    let detail: string | undefined;
-    try {
-      detail = (await res.json())?.error;
-    } catch {
-      detail = undefined;
+    const detail = await readErrorDetail(res);
+    if (res.status === 409) {
+      // Price conflict: refresh the listing and surface the updated amount so
+      // the buyer can confirm before another wallet prompt is shown.
+      let updatedAmount: string | undefined;
+      if (options.refreshListing) {
+        try {
+          const refreshed = await options.refreshListing();
+          updatedAmount = refreshed?.amount?.trim() || undefined;
+        } catch {
+          updatedAmount = undefined;
+        }
+      }
+      const message = updatedAmount
+        ? `The price changed to ${updatedAmount}. Confirm the updated amount before paying.`
+        : describeFailure(res.status, detail);
+      throw new PriceChangedError(message, updatedAmount, res.status);
     }
     throw new PurchaseError(describeFailure(res.status, detail), res.status);
   }
@@ -206,9 +324,18 @@ export async function purchaseResource(
   const contentType = res.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     const body = await res.json();
+    const receipt: PurchaseReceipt | undefined = body?.receipt;
+    const receiptId =
+      (typeof receipt?.paymentId === "string" && receipt.paymentId.trim().length > 0
+        ? receipt.paymentId.trim()
+        : undefined) ??
+      (typeof body?.receiptId === "string" && body.receiptId.trim().length > 0
+        ? body.receiptId.trim()
+        : undefined);
     return {
       url: safeExternalUrl(body?.url) ?? undefined,
-      receipt: body?.receipt,
+      receipt,
+      receiptId,
       txHash,
       explorerUrl,
     };
