@@ -17,6 +17,7 @@ const STATUS_KEYS: Record<string, string> = {
   preparing: "transferOwnership.status.preparing",
   signing: "transferOwnership.status.signing",
   submitting: "transferOwnership.status.submitting",
+  pending: "transferOwnership.status.pending",
   confirmed: "transferOwnership.status.confirmed",
   error: "",
 };
@@ -30,7 +31,7 @@ export function TransferOwnershipModal({ resourceId, resourceTitle, apiKey, onCl
     apiKey,
   );
 
-  const busy = ["preparing", "signing", "submitting"].includes(status);
+  const busy = ["preparing", "signing", "submitting", "pending"].includes(status);
   const recipient = newCreator.trim();
   const recipientValid = StrKey.isValidEd25519PublicKey(recipient);
   const dialogRef = useDialogA11y<HTMLDivElement>({ onClose, canClose: () => !busy });

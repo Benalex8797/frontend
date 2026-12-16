@@ -33,6 +33,7 @@ const STATUS_KEYS: Record<string, string> = {
   preparing: "editPrice.status.preparing",
   signing: "editPrice.status.signing",
   submitting: "editPrice.status.submitting",
+  pending: "editPrice.status.pending",
   confirmed: "editPrice.status.confirmed",
   error: "",
 };
@@ -43,7 +44,7 @@ export function EditPriceModal({ resourceId, currentPrice, apiKey, onClose, onCo
   const [priceError, setPriceError] = useState<string | null>(null);
   const { status, newPrice, error, networkWarning, editPrice } = useEditPrice(resourceId, apiKey);
 
-  const busy = ["preparing", "signing", "submitting"].includes(status);
+  const busy = ["preparing", "signing", "submitting", "pending"].includes(status);
   const dialogRef = useDialogA11y<HTMLDivElement>({ onClose, canClose: () => !busy });
 
   useEffect(() => {

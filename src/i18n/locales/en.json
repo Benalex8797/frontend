@@ -487,6 +487,7 @@
       "preparing": "Preparing transaction…",
       "signing": "Waiting for wallet signature…",
       "submitting": "Submitting transaction…",
+      "pending": "Waiting for confirmation…",
       "confirmed": "Transaction confirmed"
     }
   },
@@ -503,6 +504,7 @@
       "preparing": "Preparing transaction…",
       "signing": "Waiting for wallet signature…",
       "submitting": "Submitting transaction…",
+      "pending": "Waiting for confirmation…",
       "confirmed": "Transaction confirmed"
     }
   }

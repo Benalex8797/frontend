@@ -102,6 +102,29 @@ describe("EditPriceModal", () => {
     ).toBeDisabled();
   });
 
+  it("shows pending confirmation without displaying the final price", () => {
+    vi.mocked(useEditPrice).mockReturnValue({
+      status: "pending",
+      newPrice: null,
+      error: null,
+      networkWarning: null,
+      editPrice: mockEditPrice,
+    });
+
+    renderModal({
+      resourceId: "res-1",
+      currentPrice: "2.50",
+      apiKey: "key-1",
+      onClose,
+      onConfirmed,
+    });
+
+    expect(screen.getByText(en.editPrice.status.pending)).toBeInTheDocument();
+    expect(screen.queryByText(/Price updated to/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: en.common.working })).toBeDisabled();
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
   it("shows error state", () => {
     vi.mocked(useEditPrice).mockReturnValue({
       status: "error",
