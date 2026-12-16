@@ -245,6 +245,19 @@ describe("useSignedMutation", () => {
           submit,
           confirm,
         }),
+  describe("unmount during prepare", () => {
+    it("abandons the operation without opening a wallet prompt", async () => {
+      let resolvePrepare!: (value: typeof PREPARED) => void;
+      const prepare = vi.fn().mockImplementation(
+        () =>
+          new Promise<typeof PREPARED>((resolve) => {
+            resolvePrepare = resolve;
+          }),
+      );
+      const submit = vi.fn().mockResolvedValue({ hash: "tx-hash" });
+
+      const { result, unmount } = renderHook(() =>
+        useSignedMutation<string, { hash: string }>({ prepare, submit }),
       );
 
       let pending!: Promise<void>;
@@ -373,6 +386,19 @@ describe("useSignedMutation", () => {
       expect(result.current.status).toBe("error");
       expect(submit).toHaveBeenCalledTimes(1);
       expect(reconcile).not.toHaveBeenCalled();
+      act(() => {
+        unmount();
+      });
+
+      await act(async () => {
+        resolvePrepare(PREPARED);
+        await pending;
+      });
+
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(mockedCheckNetwork).not.toHaveBeenCalled();
+      expect(mockedSignWithFreighter).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
     });
   });
 
