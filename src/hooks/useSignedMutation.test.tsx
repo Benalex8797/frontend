@@ -223,6 +223,66 @@ describe("useSignedMutation", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  describe("pending submit results", () => {
+    it("keeps a pending result distinct and waits for confirmation before exposing the final value", async () => {
+      const prepare = vi.fn().mockResolvedValue(PREPARED);
+      const submit = vi.fn().mockResolvedValue({ status: "pending", txHash: "tx-hash" });
+      let resolveConfirm!: (value: { price: string; status: string }) => void;
+      const confirm = vi.fn().mockImplementation(
+        () =>
+          new Promise<{ price: string; status: string }>((resolve) => {
+            resolveConfirm = resolve;
+          }),
+      );
+      mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
+
+      const { result } = renderHook(() =>
+        useSignedMutation<string, { price?: string; status: string; txHash?: string }>({
+          prepare,
+          submit,
+          confirm,
+        }),
+      );
+
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.execute(PARAMS);
+      });
+
+      await waitFor(() => {
+        expect(result.current.status).toBe("pending");
+      });
+      expect(result.current.result).toBeNull();
+      expect(confirm).toHaveBeenCalledWith(PARAMS, { status: "pending", txHash: "tx-hash" });
+
+      await act(async () => {
+        resolveConfirm({ price: "2.00", status: "confirmed" });
+        await pending;
+      });
+
+      expect(result.current.status).toBe("confirmed");
+      expect(result.current.result).toEqual({ price: "2.00", status: "confirmed" });
+    });
+
+    it("stays pending without exposing a final value when no confirmation callback exists", async () => {
+      const prepare = vi.fn().mockResolvedValue(PREPARED);
+      const submit = vi.fn().mockResolvedValue({ status: "pending", txHash: "tx-hash" });
+      mockedSignWithFreighter.mockResolvedValue(SIGNED_XDR);
+
+      const { result } = renderHook(() =>
+        useSignedMutation<string, { status: string; txHash?: string }>({ prepare, submit }),
+      );
+
+      await act(async () => {
+        await result.current.execute(PARAMS);
+      });
+
+      expect(result.current.status).toBe("pending");
+      expect(result.current.result).toBeNull();
+      expect(result.current.error).toBeNull();
+    });
+  });
+
   describe("ambiguous submit results", () => {
     it("reconciles a committed edit after a lost submit response", async () => {
       const prepare = vi.fn().mockResolvedValue(PREPARED);

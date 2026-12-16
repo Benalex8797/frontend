@@ -86,6 +86,30 @@ describe("TransferOwnershipModal", () => {
     expect(screen.getByRole("button", { name: /working/i })).toBeDisabled();
   });
 
+  it("shows pending confirmation without displaying the final owner", () => {
+    vi.mocked(useTransferOwnership).mockReturnValue({
+      status: "pending",
+      newOwner: null,
+      error: null,
+      networkWarning: null,
+      transferOwnership: mockTransfer,
+    });
+
+    renderWithI18n(
+      <TransferOwnershipModal
+        resourceId="res-1" resourceTitle="Test resource"
+        apiKey="key-1"
+        onClose={onClose}
+        onConfirmed={onConfirmed}
+      />,
+    );
+
+    expect(screen.getByText(/Waiting for confirmation/)).toBeInTheDocument();
+    expect(screen.queryByText(/Ownership transferred to/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /working/i })).toBeDisabled();
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
   it("shows error state", () => {
     vi.mocked(useTransferOwnership).mockReturnValue({
       status: "error",

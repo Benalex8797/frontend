@@ -28,6 +28,10 @@ export function useEditPrice(resourceId: string, apiKey: string) {
           return null;
         }
       },
+      confirm: async (price: string): Promise<SetPriceResult> => {
+        const meta = await awaitResourceChange(resourceId, (m) => samePrice(m.price, price));
+        return { id: resourceId, price: meta.price, status: "confirmed" };
+      },
     }),
     [resourceId, apiKey],
   );

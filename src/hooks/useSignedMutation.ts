@@ -4,7 +4,7 @@ import { checkNetwork } from "./useNetworkCheck.js";
 import { signWithFreighter } from "../lib/freighter.js";
 import { newIdempotencyKey } from "../lib/idempotency.js";
 
-type Status = "idle" | "preparing" | "signing" | "submitting" | "confirmed" | "error";
+type Status = "idle" | "preparing" | "signing" | "submitting" | "pending" | "confirmed" | "error";
 
 interface PrepareResult {
   unsignedXdr: string;
@@ -20,6 +20,20 @@ interface SignedMutationCallbacks<TParams, TResult> {
    * yet so the hook can retry the same logical intent.
    */
   reconcile?: (params: TParams) => Promise<TResult | null>;
+  /**
+   * Wait until a pending (202) submit confirms and return the final result.
+   * Without it a pending result stays pending and never exposes a final value.
+   */
+  confirm?: (params: TParams, pending: TResult) => Promise<TResult>;
+}
+
+/** Backend contract: a 202 pending result only carries the in-flight txHash. */
+function isPendingResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    (result as { status?: unknown }).status === "pending"
+  );
 }
 
 /** Failures where the request may have reached the backend before the response was lost. */
@@ -99,6 +113,14 @@ export function useSignedMutation<TParams, TResult>(
           // Retry the same logical intent: same signed XDR, same idempotency key.
           updated = await callbacks.submit(params, signedXdr, idempotencyKey);
         }
+      }
+      if (isPendingResult(updated)) {
+        // Still in flight: keep pending distinct from a confirmed update and
+        // wait for confirmation before exposing the final value.
+        setStatus("pending");
+        if (!callbacks.confirm) return;
+        updated = await callbacks.confirm(params, updated);
+        if (isPendingResult(updated)) return;
       }
       setResult(updated);
       setStatus("confirmed");

@@ -26,6 +26,10 @@ export function useTransferOwnership(resourceId: string, apiKey: string) {
           return null;
         }
       },
+      confirm: async (newCreator: string): Promise<TransferOwnershipResult> => {
+        const meta = await awaitResourceChange(resourceId, (m) => m.publisherWallet === newCreator);
+        return { id: resourceId, newCreator: meta.publisherWallet, status: "confirmed" };
+      },
     }),
     [resourceId, apiKey],
   );
