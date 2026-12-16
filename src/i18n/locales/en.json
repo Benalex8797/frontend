@@ -38,7 +38,13 @@
     "stat_onchain": "On-chain registry",
     "stat_from": "Lowest price",
     "copy_address": "Copy wallet address",
-    "address_copied": "Wallet address copied"
+    "address_copied": "Wallet address copied",
+    "sign_in": "Sign in",
+    "sign_out": "Sign out",
+    "signed_in": "Signed in",
+    "signin_failed": "Sign-in failed. Please try again.",
+    "session_expired_title": "Your session has expired",
+    "session_expired_body": "Sign in again with your wallet to continue on this page."
   },
   "catalog": {
     "empty_title": "The catalog is empty",
@@ -71,6 +77,8 @@
     "stale_banner_title": "Offline — catalog may be outdated.",
     "stale_banner_with_time": "Showing cached catalog from {{time}}. Connect to refresh.",
     "stale_banner_no_time": "Showing cached catalog. Connect to refresh.",
+    "refresh_failed": "Couldn't refresh the catalog.",
+    "refresh_failed_hint": "Showing the last loaded listings. Check your connection and try again.",
     "by_publisher": "by {{name}}",
     "view_tx": "View tx",
     "off_chain": "off-chain",
@@ -198,7 +206,8 @@
   },
   "language": {
     "switch_to": "Español",
-    "label": "Language"
+    "label": "Language",
+    "load_failed": "Couldn't load that language. Please try again."
   },
   "status": {
     "verified": "Verified",

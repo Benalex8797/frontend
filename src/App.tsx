@@ -109,6 +109,11 @@ function hasActiveFilters(f: CatalogFilters): boolean {
   );
 }
 
+/** Value comparison: clearing a search creates a new but equivalent filter object. */
+function sameFilters(a: CatalogFilters, b: CatalogFilters): boolean {
+  return (Object.keys(DEFAULT_FILTERS) as (keyof CatalogFilters)[]).every((key) => a[key] === b[key]);
+}
+
 /* ─── icons ─────────────────────────────────────────────────────────────── */
 const iconProps = {
   className: "synapse-nav-item__icon", fill: "none", viewBox: "0 0 18 18",
@@ -260,17 +265,16 @@ export default function App() {
   const toggleLanguage = useCallback(async () => {
     const next = i18n.language === "en" ? "es" : "en";
     try {
-
       await loadLocale(next);
-
     } catch (error) {
-
+      // Switching without the messages would leave the UI and <html lang> disagreeing.
       console.error("Failed to load locale", error);
-
+      showToast(t("language.load_failed"));
+      return;
     }
     await i18n.changeLanguage(next);
     document.documentElement.lang = next;
-  }, [i18n]);
+  }, [i18n, showToast, t]);
 
   const goTo = useCallback((next: Tab) => {
     setTab(next);
@@ -316,6 +320,11 @@ export default function App() {
   // skeletons on the very first load.
   const isRefreshing  = resourcesStatus === "loading" || filters !== debouncedFilters;
   const isFirstLoad   = (resourcesStatus === "idle" || resourcesStatus === "loading") && !rawResources;
+  // A failed refresh keeps the listings already loaded for these same filters.
+  const refreshFailed = resourcesStatus === "error" && resources.length > 0 &&
+    loadedFilters !== null && sameFilters(loadedFilters, debouncedFilters);
+  // An expired session leaves the user on the gated page; keep its navigation too.
+  const showCreatorNav = isAuthenticated || CREATOR_TABS.includes(tab);
   const registryCount = registryData?.resourceCount ?? null;
   const filtersActive = hasActiveFilters(debouncedFilters);
 
@@ -345,12 +354,12 @@ export default function App() {
       },
     };
     TAB_HOTKEYS.forEach((target, i) => {
-      if (!isAuthenticated && CREATOR_TABS.includes(target)) return;
+      if (!showCreatorNav && CREATOR_TABS.includes(target)) return;
       map[`tab-${target}`] = { key: String(i + 1), handler: () => goTo(target) };
     });
     if (isAuthenticated) map.publish = { key: "p", handler: () => setShowPublish(true) };
     return map;
-  }, [activeModal, showPublish, sidebarOpen, toggleTheme, toggleLanguage, goTo, isAuthenticated]);
+  }, [activeModal, showPublish, sidebarOpen, toggleTheme, toggleLanguage, goTo, isAuthenticated, showCreatorNav]);
 
   // While the help dialog is open it owns the keyboard (it handles Escape).
   useKeyboardShortcuts(shortcuts, !showShortcutsHelp);
@@ -361,7 +370,7 @@ export default function App() {
     const help = t("shortcuts.group_help");
     return [
       ...TAB_HOTKEYS
-        .filter((target) => isAuthenticated || !CREATOR_TABS.includes(target))
+        .filter((target) => showCreatorNav || !CREATOR_TABS.includes(target))
         .map((target) => ({ keys: String(TAB_HOTKEYS.indexOf(target) + 1), description: t(TAB_SHORTCUT_KEYS[target]), group: nav })),
       { keys: "/", description: t("shortcuts.search"), group: actions },
       ...(isAuthenticated ? [{ keys: "P", description: t("shortcuts.publish"), group: actions }] : []),
@@ -370,7 +379,7 @@ export default function App() {
       { keys: "?", description: t("shortcuts.show_shortcuts"), group: help },
       { keys: "Esc", description: t("shortcuts.escape"), group: help },
     ];
-  }, [t, isAuthenticated]);
+  }, [t, isAuthenticated, showCreatorNav]);
 
   /* ── Sidebar ─────────────────────────────────────────────────────────── */
   const renderNavItem = (target: Tab) => (
@@ -398,14 +407,16 @@ export default function App() {
         <div className="synapse-nav-label">{t("app.nav_marketplace")}</div>
         {MARKETPLACE_TABS.map(renderNavItem)}
 
-        {isAuthenticated && (
+        {showCreatorNav && (
           <div className="synapse-nav-group">
             <div className="synapse-nav-label">{t("app.nav_creator")}</div>
             {CREATOR_TABS.map(renderNavItem)}
-            <button className="synapse-nav-item" onClick={() => { setShowPublish(true); setSidebarOpen(false); }}>
-              <svg {...iconProps}><path d="M9 3v12M3 9h12"/></svg>
-              <span>{t("app.publish_resource")}</span>
-            </button>
+            {isAuthenticated && (
+              <button className="synapse-nav-item" onClick={() => { setShowPublish(true); setSidebarOpen(false); }}>
+                <svg {...iconProps}><path d="M9 3v12M3 9h12"/></svg>
+                <span>{t("app.publish_resource")}</span>
+              </button>
+            )}
           </div>
         )}
       </nav>
@@ -533,7 +544,7 @@ export default function App() {
   /* ── Catalog tab ─────────────────────────────────────────────────────── */
   const renderCatalogBody = () => {
     if (isFirstLoad) return <ResourceGridSkeleton count={6} />;
-    if (resourcesStatus === "error") {
+    if (resourcesStatus === "error" && !refreshFailed) {
       return <ErrorBanner message={resourcesError ?? t("errors.generic_description")} onRetry={retryResources} />;
     }
     if (resources.length === 0 && resourcesStatus === "success") {
@@ -579,7 +590,7 @@ export default function App() {
           <h2 id="hero-title" className="synapse-hero__title">{t("app.hero_title")}</h2>
           <p className="synapse-hero__lead">{t("app.page_catalog_desc")}</p>
         </div>
-        {!isFirstLoad && resourcesStatus !== "error" && (
+        {!isFirstLoad && (resourcesStatus !== "error" || refreshFailed) && (
           <dl className="synapse-hero__stats">
             <div className="synapse-hero__stat">
               <dt>{t("app.stat_listings")}</dt>
@@ -628,8 +639,26 @@ export default function App() {
         }
       />
 
+      {refreshFailed && (
+        <div className="mb-4">
+          <ErrorBanner message={t("catalog.refresh_failed")} hint={t("catalog.refresh_failed_hint")} onRetry={retryResources} />
+        </div>
+      )}
+
       {renderCatalogBody()}
     </>
+  );
+
+  /* ── Expired session (gated pages) ───────────────────────────────────── */
+  const renderSessionExpired = () => (
+    <div className="synapse-empty" role="status">
+      <h2 className="synapse-empty__title">{t("app.session_expired_title")}</h2>
+      <p className="synapse-empty__body">{t("app.session_expired_body")}</p>
+      <button className="synapse-btn synapse-btn--primary" onClick={() => void signIn()}
+        disabled={signingIn} aria-busy={signingIn || undefined}>
+        {t("app.sign_in")}
+      </button>
+    </div>
   );
 
   /* ─────────────────────────────────────────────────────────────────────── */
@@ -666,6 +695,7 @@ export default function App() {
               <AgentStatusPage />
             </Suspense>
           )}
+          {CREATOR_TABS.includes(tab) && !isAuthenticated && renderSessionExpired()}
           {tab === "dashboard" && isAuthenticated && (
             <Suspense fallback={<LazyFallback label={t("app.loading")} />}>
               <CreatorDashboard apiKey={sessionToken ?? ""}
