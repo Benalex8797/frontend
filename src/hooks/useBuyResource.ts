@@ -55,6 +55,16 @@ export function useBuyResource(address: string | null): BuyState {
   const [result, setResult] = useState<PurchaseResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  // Guards against overlapping clicks resolving out of order. This is only
+  // cleared when the original purchase promise settles, never by reset().
+  const inFlight = useRef(false);
+  // Tracks the wallet the hook is currently bound to so late results from a
+  // previous wallet can be discarded.
+  const currentAddress = useRef(address);
+
+  useEffect(() => {
+    currentAddress.current = address;
+  }, [address]);
   const [settlementRef, setSettlementRef] = useState<string | null>(null);
   const [deliveryStatus, setDeliveryStatus] = useState<PurchaseResult["deliveryStatus"] | null>(null);
   const [updatedAmount, setUpdatedAmount] = useState<string | number | null>(null);
@@ -76,6 +86,7 @@ export function useBuyResource(address: string | null): BuyState {
         return;
       }
 
+      const initiatingAddress = address;
       inFlight.current = true;
       setStatus("paying");
       setError(null);
@@ -93,6 +104,9 @@ export function useBuyResource(address: string | null): BuyState {
         const mismatch = await checkNetwork(expectedNetworkPassphrase());
         if (mismatch) throw new PurchaseError(mismatch);
 
+        const purchase = await purchaseResource(accessUrl, initiatingAddress);
+        // Discard the result if the wallet changed while the purchase was in flight.
+        if (currentAddress.current !== initiatingAddress) return;
         const purchase = await purchaseResource(accessUrl, address, {
           quotedAmount: options?.quotedAmount ?? null,
         });
@@ -101,6 +115,8 @@ export function useBuyResource(address: string | null): BuyState {
         setDeliveryStatus(purchase.deliveryStatus ?? null);
         setStatus("success");
       } catch (err) {
+        // Discard the error if the wallet changed while the purchase was in flight.
+        if (currentAddress.current !== initiatingAddress) return;
         // Preserve settlement details even when delivery fails after payment.
         if (err instanceof PurchaseError) {
           if (err.settlementRef) setSettlementRef(err.settlementRef);
@@ -197,6 +213,8 @@ export function useBuyResource(address: string | null): BuyState {
   }, [address, settlementRef]);
 
   const reset = useCallback(() => {
+    // Only clear UI state; the in-flight guard stays set until the original
+    // purchase settles so a second attempt cannot overlap it.
     inFlight.current = false;
     lastAccessUrl.current = null;
     lastAddress.current = null;

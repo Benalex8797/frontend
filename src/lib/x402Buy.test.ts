@@ -84,6 +84,72 @@ describe("purchaseResource (#219)", () => {
     expect(result.explorerUrl).toBeUndefined();
   });
 
+  it("keeps the link url when the receipt is missing entirely", async () => {
+    paidFetch.mockResolvedValue(response({ url: "https://example.com/data" }));
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.url).toBe("https://example.com/data");
+    expect(result.receipt).toBeUndefined();
+  });
+
+  it.each([
+    ["a string", "not-a-receipt"],
+    ["an array", ["paymentId", "p1"]],
+    ["null", null],
+    ["a number", 42],
+  ])("omits a receipt that is %s", async (_label, receipt) => {
+    paidFetch.mockResolvedValue(response({ url: "https://example.com/data", receipt }));
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.url).toBe("https://example.com/data");
+    expect(result.receipt).toBeUndefined();
+  });
+
+  it("omits non-string and empty receipt fields", async () => {
+    const receipt = {
+      paymentId: 123,
+      amount: "",
+      currency: "   ",
+      paidTo: null,
+      paidAt: { when: "now" },
+    };
+    paidFetch.mockResolvedValue(response({ url: "https://example.com/data", receipt }));
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.url).toBe("https://example.com/data");
+    expect(result.receipt).toEqual({});
+    expect(result.receipt?.paymentId).toBeUndefined();
+    expect(result.receipt?.amount).toBeUndefined();
+    expect(result.receipt?.currency).toBeUndefined();
+    expect(result.receipt?.paidTo).toBeUndefined();
+    expect(result.receipt?.paidAt).toBeUndefined();
+  });
+
+  it("preserves valid receipt fields while omitting malformed ones", async () => {
+    const receipt = {
+      paymentId: "p1",
+      amount: 0.5,
+      currency: "USDC",
+      paidTo: "",
+      paidAt: "2024-01-01T00:00:00Z",
+    };
+    paidFetch.mockResolvedValue(response({ url: "https://example.com/data", receipt }));
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.url).toBe("https://example.com/data");
+    expect(result.receipt).toEqual({
+      paymentId: "p1",
+      currency: "USDC",
+      paidAt: "2024-01-01T00:00:00Z",
+    });
+    expect(result.receipt?.amount).toBeUndefined();
+    expect(result.receipt?.paidTo).toBeUndefined();
+  });
+
   it("drops a javascript: url from the response", async () => {
     paidFetch.mockResolvedValue(response({ url: "javascript:alert(1)" }));
 

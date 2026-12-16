@@ -86,6 +86,31 @@ export interface PurchaseReceipt {
   paidAt?: string;
 }
 
+/**
+ * Defensively parse the optional receipt echoed by a link resource. Returns
+ * `undefined` when the receipt is missing, not a plain object, or an array.
+ * Each field is kept only when it is a non-empty (trimmed) string; malformed
+ * values are dropped so valid links stay usable.
+ */
+export function parseReceipt(raw: unknown): PurchaseReceipt | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const receipt: PurchaseReceipt = {};
+  const fields: (keyof PurchaseReceipt)[] = [
+    "paymentId",
+    "amount",
+    "currency",
+    "paidTo",
+    "paidAt",
+  ];
+  for (const field of fields) {
+    const value = source[field];
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) receipt[field] = trimmed;
+    }
+  }
+  return receipt;
 /** Delivery outcome of a settled purchase. */
 export type DeliveryStatus = "success" | "missing-url" | "interrupted-body" | "failed";
 
@@ -501,6 +526,7 @@ export async function purchaseResource(
         : undefined);
     return {
       url: safeExternalUrl(body?.url) ?? undefined,
+      receipt: parseReceipt(body?.receipt),
       receipt,
       receiptId,
       txHash,

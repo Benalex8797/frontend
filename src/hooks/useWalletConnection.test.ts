@@ -104,4 +104,17 @@ describe("useWalletConnection", () => {
     expect(result.current).toMatchObject({ status: "disconnected", address: null });
     expect(localStorage.getItem("synapsvault-wallet")).toBeNull();
   });
+
+  it("coalesces repeated connect calls into a single permission prompt", async () => {
+    const { result } = renderHook(() => useWalletConnection());
+
+    await act(async () => {
+      const first = result.current.connect();
+      const second = result.current.connect();
+      await Promise.all([first, second]);
+    });
+
+    expect(freighter.requestAccess).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ status: "connected", address: ADDRESS, error: null });
+  });
 });
