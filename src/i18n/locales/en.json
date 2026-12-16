@@ -15,6 +15,7 @@
     "nav_marketplace": "Marketplace",
     "nav_creator": "Creator",
     "nav_label": "Main navigation",
+    "current_section": "Current section: {{section}}",
     "toggle_menu": "Toggle menu",
     "publish_resource": "Publish resource",
     "registry_onchain_one": "{{count}} resource on-chain",

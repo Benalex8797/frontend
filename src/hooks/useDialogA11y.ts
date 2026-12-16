@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { restoreFocus } from "../lib/restoreFocus.js";
 
 /** Elements that can receive keyboard focus inside a dialog. */
 const FOCUSABLE =
@@ -124,7 +125,7 @@ export function useDialogA11y<T extends HTMLElement = HTMLDivElement>({
     document.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("keydown", handleKeyDown, true);
-      previouslyFocusedRef.current?.focus?.();
+      restoreFocus(previouslyFocusedRef.current);
     };
   }, [isOpen]);
 

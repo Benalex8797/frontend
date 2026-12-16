@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchResourceMeta } from "../api/resources.js";
+import { restoreFocus } from "../lib/restoreFocus.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { ErrorBanner } from "./ErrorBanner.js";
 import { ExplorerLink } from "./ExplorerLink.js";
@@ -117,7 +118,7 @@ export function ResourcePreviewModal({
   useEffect(() => {
     previousFocusRef.current = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
-    return () => previousFocusRef.current?.focus();
+    return () => restoreFocus(previousFocusRef.current);
   }, []);
 
   // Escape key handler

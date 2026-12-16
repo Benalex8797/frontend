@@ -175,6 +175,7 @@ export function CatalogSearch({
         </svg>
         <input
           ref={inputRef}
+          data-focus-fallback
           type="search"
           role={hasResults ? "combobox" : undefined}
           aria-label={t("catalog.search_label")}
