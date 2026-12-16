@@ -16,16 +16,20 @@ function writable<T>(initial: T) {
 }
 
 const SESSION_STORAGE_KEY = 'session_token';
+const ACTIVE_WALLET_STORAGE_KEY = 'synapsvault-wallet';
 
 export interface SessionToken {
   token: string;
   expiresAt: number;
+  /** Wallet address that authenticated this session, when known. */
+  address?: string;
 }
 
 export interface AuthState {
   authenticated: boolean;
   token: string | null;
   expiresAt: number | null;
+  address: string | null;
 }
 
 let currentSession: SessionToken | null = null;
@@ -35,6 +39,7 @@ const authStore = writable<AuthState>({
   authenticated: false,
   token: null,
   expiresAt: null,
+  address: null,
 });
 
 function isExpired(session: SessionToken): boolean {
@@ -54,6 +59,16 @@ function persistSession(session: SessionToken | null): void {
   }
 }
 
+function readActiveWalletAddress(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const stored = localStorage.getItem(ACTIVE_WALLET_STORAGE_KEY);
+    return stored && stored.trim() ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadPersistedSession(): SessionToken | null {
   if (typeof sessionStorage === 'undefined') return null;
   try {
@@ -64,11 +79,18 @@ function loadPersistedSession(): SessionToken | null {
       !parsed ||
       typeof parsed.token !== 'string' ||
       !parsed.token.trim() ||
-      typeof parsed.expiresAt !== 'number'
+      typeof parsed.expiresAt !== 'number' ||
+      typeof parsed.address !== 'string' ||
+      !parsed.address.trim()
     ) {
       return null;
     }
     if (isExpired(parsed)) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    const activeWallet = readActiveWalletAddress();
+    if (activeWallet && activeWallet !== parsed.address) {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
       return null;
     }
@@ -84,12 +106,14 @@ function syncStore(): void {
       authenticated: true,
       token: currentSession.token,
       expiresAt: currentSession.expiresAt,
+      address: currentSession.address ?? null,
     });
   } else {
     authStore.set({
       authenticated: false,
       token: null,
       expiresAt: null,
+      address: null,
     });
   }
 }
@@ -105,11 +129,15 @@ export function getSessionToken(): string | null {
 
 export function setSession(session: SessionToken): void {
   if (!session.token.trim() || isExpired(session)) throw new SessionAuthError("Invalid or expired session");
+  const address = typeof session.address === 'string' && session.address.trim() ? session.address.trim() : undefined;
+  const normalized: SessionToken = address
+    ? { token: session.token, expiresAt: session.expiresAt, address }
+    : { token: session.token, expiresAt: session.expiresAt };
   if (expiryTimer) clearTimeout(expiryTimer);
-  currentSession = session;
-  persistSession(session);
+  currentSession = normalized;
+  persistSession(normalized);
   syncStore();
-  expiryTimer = setTimeout(clearSession, Math.min(session.expiresAt - Date.now(), 2_147_483_647));
+  expiryTimer = setTimeout(clearSession, Math.min(normalized.expiresAt - Date.now(), 2_147_483_647));
 }
 
 export function clearSession(): void {
@@ -122,6 +150,23 @@ export function clearSession(): void {
 
 export function isAuthenticated(): boolean {
   return getSessionToken() !== null;
+}
+
+/** Wallet address that authenticated the active session, if recorded. */
+export function getSessionAddress(): string | null {
+  if (!getSessionToken()) return null;
+  return currentSession?.address ?? null;
+}
+
+/**
+ * Whether the active session may be used with the given active wallet account.
+ * Sessions bound to another account require fresh authentication.
+ */
+export function isSessionCompatibleWithWallet(address: string | null | undefined): boolean {
+  if (!getSessionToken()) return false;
+  const boundAddress = currentSession?.address;
+  if (!boundAddress || !address) return true;
+  return boundAddress === address;
 }
 
 export const authState: Readable<AuthState> = {
@@ -190,6 +235,7 @@ export async function authenticateWithWallet(
   const session: SessionToken = {
     token: exchangeResponse.token,
     expiresAt: exchangeResponse.expiresAt,
+    address,
   };
 
   setSession(session);

@@ -22,7 +22,7 @@ import type { CatalogFilters } from "./api/resources.js";
 import { lowestPrice, priceOf, sameFilters } from "./lib/catalog.js";
 import { buildPreviewLink, readPreviewId, syncPreviewId } from "./lib/previewLink.js";
 import { loadLocale } from "./i18n/config.js";
-import { authenticateWithWallet, getSessionToken, clearSession, authState } from "./lib/session.js";
+import { authenticateWithWallet, getSessionToken, getSessionAddress, clearSession, authState, isSessionCompatibleWithWallet } from "./lib/session.js";
 import { sessionApi } from "./api/session.js";
 import { loadFreighter } from "./lib/freighter.js";
 import { STELLAR_NETWORK } from "./lib/config.js";
@@ -180,9 +180,18 @@ export default function App() {
   const { t, i18n }                     = useTranslation();
   /** Session token obtained via wallet-signature login; gates creator features. */
   const [sessionToken, setSessionToken] = useState<string | null>(() => getSessionToken());
+  const [sessionAddress, setSessionAddress] = useState<string | null>(() => getSessionAddress());
   const [signingIn, setSigningIn]       = useState(false);
-  const isAuthenticated                 = Boolean(sessionToken);
-  useEffect(() => authState.subscribe((state) => setSessionToken(state.token)), []);
+  const awaitingWalletRestore           = Boolean(sessionAddress) && wallet.status === "restoring";
+  const isAuthenticated                 = Boolean(sessionToken) && isSessionCompatibleWithWallet(wallet.address) && !awaitingWalletRestore;
+  useEffect(() => authState.subscribe((state) => {
+    setSessionToken(state.token);
+    setSessionAddress(state.address);
+  }), []);
+  useEffect(() => {
+    if (!sessionToken || !sessionAddress || !wallet.address) return;
+    if (wallet.address !== sessionAddress) clearSession();
+  }, [sessionToken, sessionAddress, wallet.address]);
 
   /* catalog — debounced so typing doesn't fire a request per keystroke */
   const debouncedFilters = useDebouncedValue(filters, 250);
