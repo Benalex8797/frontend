@@ -86,6 +86,17 @@ export interface PurchaseReceipt {
   paidAt?: string;
 }
 
+/** Delivery outcome of a settled purchase. */
+export type DeliveryStatus = "success" | "missing-url" | "interrupted-body" | "failed";
+
+/** A recovery action the UI can offer without re-initiating payment. */
+export interface DeliveryRecovery {
+  /** Human-readable label for the recovery action. */
+  label: string;
+  /** Re-fetch the already-purchased resource without paying again. */
+  retry: () => Promise<PurchaseResult>;
+}
+
 export interface PurchaseResult {
   /** External URL for link resources, when the resource is a link. */
   url?: string;
@@ -99,8 +110,17 @@ export interface PurchaseResult {
   txHash?: string;
   /** Stellar Explorer link for `txHash`, when available. */
   explorerUrl?: string;
+  /** Whether delivery succeeded or needs recovery. */
+  status: DeliveryStatus;
+  /** Recovery action when delivery did not succeed (payment already settled). */
+  recovery?: DeliveryRecovery;
+  /** Localized, actionable guidance when delivery did not succeed. */
+  message?: string;
 }
 
+/** Error codes distinguishing wallet rejection from failed settlement. */
+export const WALLET_REJECTED_CODE = "WALLET_REJECTED";
+export const SETTLEMENT_FAILED_CODE = "SETTLEMENT_FAILED";
 /** Error code raised when the listing price no longer matches the quoted amount. */
 export const PRICE_CHANGED_CODE = "PRICE_CHANGED";
 
@@ -160,6 +180,14 @@ function describeFailure(status: number, detail?: string): string {
   return detail ?? `Purchase failed (HTTP ${status}).`;
 }
 
+/**
+ * Parse a `Content-Disposition` header for a filename.
+ *
+ * Prefers RFC 5987 `filename*` (UTF-8, percent-decoded), then a quoted
+ * `filename="..."` (which may contain punctuation/semicolons), then an
+ * unquoted `filename=...`. Falls back when the header is missing or empty.
+ */
+export function filenameFromDisposition(disposition: string | null, fallback: string): string {
 /** Normalize an error field that may be a string, object, or missing. */
 function errorDetailFrom(value: unknown): string | undefined {
   if (typeof value === "string") {
@@ -226,8 +254,135 @@ function amountFromPayload(payload: unknown): string | undefined {
 
 function filenameFromDisposition(disposition: string | null, fallback: string): string {
   if (!disposition) return fallback;
-  const match = /filename="?([^"]+)"?/.exec(disposition);
-  return match?.[1] ?? fallback;
+
+  // RFC 5987: filename*=UTF-8''percent-encoded
+  const starMatch = /filename\*\s*=\s*([^;]+)/i.exec(disposition);
+  if (starMatch) {
+    const raw = starMatch[1].trim().replace(/^"|"$/g, "");
+    const parts = raw.split("''");
+    const encoded = parts.length > 1 ? parts.slice(1).join("''") : raw;
+    try {
+      const decoded = decodeURIComponent(encoded);
+      if (decoded) return decoded;
+    } catch {
+      // Malformed percent-encoding — fall through to filename=.
+    }
+  }
+
+  // Quoted filename: filename="a;b (c).pdf"
+  const quotedMatch = /filename\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(disposition);
+  if (quotedMatch) {
+    const unescaped = quotedMatch[1].replace(/\\(.)/g, "$1");
+    if (unescaped) return unescaped;
+  }
+
+  // Unquoted filename: filename=report.pdf
+  const plainMatch = /filename\s*=\s*([^;]+)/i.exec(disposition);
+  if (plainMatch) {
+    const value = plainMatch[1].trim();
+    if (value) return value;
+  }
+
+  return fallback;
+}
+
+/** Classify a thrown payment error as wallet rejection vs. failed settlement. */
+function classifyPaymentError(err: unknown): { code: string; message: string } {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? "");
+  const lower = rawMessage.toLowerCase();
+  const isRejection =
+    (err instanceof FreighterError && /reject|denied|cancel|declin/i.test(rawMessage)) ||
+    /user (rejected|denied|cancel)|rejected by user|request (was )?(rejected|denied)|declined|user declined/i.test(
+      lower,
+    );
+  if (isRejection) {
+    return {
+      code: WALLET_REJECTED_CODE,
+      message:
+        "You rejected the payment in Freighter. Approve the signature request to complete your purchase, or cancel to keep browsing.",
+    };
+  }
+  return {
+    code: SETTLEMENT_FAILED_CODE,
+    message:
+      rawMessage
+        ? `Payment settlement failed: ${rawMessage}. Check your USDC balance and network, then try again.`
+        : "Payment settlement failed. Check your USDC balance and network, then try again.",
+  };
+}
+
+/** Read settlement references from the x402 response header (best-effort). */
+function readSettlement(res: Response): { txHash?: string; explorerUrl?: string } {
+  let txHash: string | undefined;
+  const settleHeader = res.headers.get("x-payment-response");
+  if (settleHeader) {
+    try {
+      const settle = decodePaymentResponseHeader(settleHeader);
+      if (settle?.transaction) txHash = settle.transaction;
+    } catch {
+      // Header present but undecodable — purchase still succeeded; skip the link.
+    }
+  }
+  return { txHash, explorerUrl: txHash ? explorerTxUrl(txHash) : undefined };
+}
+
+/** Deliver the body of an already-settled response, preserving settlement refs. */
+async function deliverSettledResponse(
+  res: Response,
+  accessUrl: string,
+  settlement: { txHash?: string; explorerUrl?: string },
+  retry: () => Promise<PurchaseResult>,
+): Promise<PurchaseResult> {
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    let body: any;
+    try {
+      body = await res.json();
+    } catch {
+      return {
+        ...settlement,
+        status: "interrupted-body",
+        message:
+          "Your payment settled, but the response was interrupted before delivery. Retry delivery to get your link without paying again.",
+        recovery: { label: "Retry delivery", retry },
+      };
+    }
+    const url = safeExternalUrl(body?.url) ?? undefined;
+    if (!url) {
+      return {
+        receipt: body?.receipt,
+        ...settlement,
+        status: "missing-url",
+        message:
+          "Your payment settled, but the response did not include a usable download link. Retry delivery to recover it without paying again.",
+        recovery: { label: "Recover delivery", retry },
+      };
+    }
+    return { url, receipt: body?.receipt, ...settlement, status: "success" };
+  }
+
+  // File resource: hand back a downloadable object URL.
+  let blob: Blob;
+  try {
+    blob = await res.blob();
+  } catch {
+    return {
+      ...settlement,
+      status: "interrupted-body",
+      message:
+        "Your payment settled, but the download was interrupted. Retry delivery to recover the file without paying again.",
+      recovery: { label: "Retry download", retry },
+    };
+  }
+  const filename = filenameFromDisposition(
+    res.headers.get("content-disposition"),
+    accessUrl.split("/").pop() || "resource",
+  );
+  return {
+    download: { objectUrl: URL.createObjectURL(blob), filename },
+    ...settlement,
+    status: "success",
+  };
 }
 
 /**
@@ -272,18 +427,12 @@ export async function purchaseResource(
   try {
     res = await paidFetch(accessUrl, { headers: { Accept: "application/json" } });
   } catch (err) {
+    if (isFreighterNotFoundError(err)) {
+      throw new PurchaseError(FREIGHTER_NOT_FOUND, undefined, FREIGHTER_NOT_FOUND_CODE);
+    }
     // wrapFetchWithPayment throws on signing/build failures (rejected signature, etc.).
-    const code =
-      err instanceof FreighterError
-        ? err.code
-        : isFreighterNotFoundError(err)
-          ? FREIGHTER_NOT_FOUND_CODE
-          : undefined;
-    throw new PurchaseError(
-      err instanceof Error ? err.message : "Payment could not be completed.",
-      undefined,
-      code,
-    );
+    const { code, message } = classifyPaymentError(err);
+    throw new PurchaseError(message, undefined, code);
   }
 
   if (!res.ok) {
@@ -308,16 +457,34 @@ export async function purchaseResource(
     throw new PurchaseError(describeFailure(res.status, detail), res.status);
   }
 
-  // Best-effort settlement tx hash from the x402 response header.
-  let txHash: string | undefined;
-  const settleHeader = res.headers.get("x-payment-response");
-  if (settleHeader) {
+  // Capture settlement references before reading the body so they survive
+  // body/stream interruptions (issue #349).
+  const settlement = readSettlement(res);
+
+  // Recovery re-fetches the already-purchased resource without re-initiating payment.
+  const retry = async (): Promise<PurchaseResult> => {
+    let retryRes: Response;
     try {
-      const settle = decodePaymentResponseHeader(settleHeader);
-      if (settle?.transaction) txHash = settle.transaction;
+      retryRes = await fetch(accessUrl, { headers: { Accept: "application/json" } });
     } catch {
-      // Header present but undecodable — purchase still succeeded; skip the link.
+      return {
+        ...settlement,
+        status: "failed",
+        message:
+          "Your payment settled, but the recovery request failed. Check your connection and try again.",
+        recovery: { label: "Retry delivery", retry },
+      };
     }
+    if (!retryRes.ok) {
+      return {
+        ...settlement,
+        status: "failed",
+        message: describeFailure(retryRes.status),
+        recovery: { label: "Retry delivery", retry },
+      };
+    }
+    return deliverSettledResponse(retryRes, accessUrl, settlement, retry);
+  };
   }
   const explorerUrl = txHash ? explorerTxUrl(txHash) : undefined;
 
@@ -341,11 +508,5 @@ export async function purchaseResource(
     };
   }
 
-  // File resource: hand back a downloadable object URL.
-  const blob = await res.blob();
-  const filename = filenameFromDisposition(
-    res.headers.get("content-disposition"),
-    accessUrl.split("/").pop() ?? "resource",
-  );
-  return { download: { objectUrl: URL.createObjectURL(blob), filename }, txHash, explorerUrl };
+  return deliverSettledResponse(res, accessUrl, settlement, retry);
 }

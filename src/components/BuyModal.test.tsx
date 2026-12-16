@@ -169,6 +169,99 @@ describe("BuyModal", () => {
     expect(mockBuy).toHaveBeenCalledWith(defaultProps.accessUrl);
   });
 
+  it("shows settlement reference and recovery action when paid response has no usable URL", async () => {
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "success",
+      result: {
+        url: null,
+        explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
+        txHash: "abc",
+      },
+      error: null,
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /view transaction on stellar explorer/i }),
+    ).toHaveAttribute("href", "https://stellar.expert/explorer/testnet/tx/abc");
+    expect(screen.getByText(/abc/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /open resource/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /pay 1\.50 usdc/i })).not.toBeInTheDocument();
+
+    const recover = screen.getByRole("button", { name: /recover delivery/i });
+    await user.click(recover);
+    expect(mockBuy).not.toHaveBeenCalled();
+  });
+
+  it("keeps transaction reference and offers recovery when download delivery is interrupted", async () => {
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "success",
+      result: {
+        url: "https://example.com/resource",
+        explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
+        txHash: "abc",
+        deliveryError: "Response body interrupted after settlement",
+      },
+      error: null,
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /view transaction on stellar explorer/i }),
+    ).toHaveAttribute("href", "https://stellar.expert/explorer/testnet/tx/abc");
+    expect(screen.getByText(/abc/)).toBeInTheDocument();
+    expect(screen.getByText(/response body interrupted after settlement/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /pay 1\.50 usdc/i })).not.toBeInTheDocument();
+
+    const recover = screen.getByRole("button", { name: /recover file/i });
+    await user.click(recover);
+    expect(mockBuy).not.toHaveBeenCalled();
+  });
+
+  it("shows localized guidance for wallet rejection distinct from settlement failure", () => {
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "error",
+      result: null,
+      error: "Wallet rejected the payment",
+      errorCode: "WALLET_REJECTED",
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    const { unmount } = render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/wallet rejected the payment/i)).toBeInTheDocument();
+    expect(screen.getByText(/approve the transaction in your wallet/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
+    unmount();
+
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "error",
+      result: null,
+      error: "Payment settlement failed",
+      errorCode: "SETTLEMENT_FAILED",
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/payment settlement failed/i)).toBeInTheDocument();
+    expect(screen.getByText(/check your balance and try again/i)).toBeInTheDocument();
+    expect(screen.queryByText(/approve the transaction in your wallet/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
+  });
+
   it("closes on backdrop click and restores focus behavior via close button", async () => {
     const user = userEvent.setup();
 

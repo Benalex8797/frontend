@@ -25,7 +25,12 @@ vi.mock("@x402/fetch", () => ({
 }));
 
 import { isConnected } from "@stellar/freighter-api";
-import { purchaseResource, PurchaseError, expectedNetworkPassphrase } from "./x402Buy.js";
+import {
+  purchaseResource,
+  PurchaseError,
+  expectedNetworkPassphrase,
+  parseContentDispositionFilename,
+} from "./x402Buy.js";
 import { FREIGHTER_NOT_FOUND_CODE } from "./freighter.js";
 
 function response(
@@ -139,6 +144,7 @@ describe("purchaseResource (#219)", () => {
   });
 });
 
+describe("purchaseResource delivery recovery (#348, #349)", () => {
 describe("purchaseResource price conflicts (#351)", () => {
   beforeEach(() => {
     paidFetch.mockReset();
@@ -146,6 +152,69 @@ describe("purchaseResource price conflicts (#351)", () => {
     vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
   });
 
+  it("preserves settlement references when a paid JSON response has no usable URL (#348)", async () => {
+    const receipt = { paymentId: "p1", amount: "0.50", currency: "USDC" };
+    paidFetch.mockResolvedValue(
+      response(
+        { receipt },
+        { headers: { "x-payment-response": JSON.stringify({ transaction: "settle348" }) } },
+      ),
+    );
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.url).toBeUndefined();
+    expect(result.receipt).toEqual(receipt);
+    expect(result.txHash).toBe("settle348");
+    expect(result.explorerUrl).toContain("settle348");
+    // Recovery is offered without prompting another payment.
+    expect(result.deliveryRecovery).toBeDefined();
+    expect(result.deliveryRecovery?.reason).toBe("missing-url");
+    expect(paidFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains the transaction reference when the body is interrupted after settlement headers (#349)", async () => {
+    const interrupted = {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        "content-type": "application/json",
+        "x-payment-response": JSON.stringify({ transaction: "settle349" }),
+      }),
+      json: () => Promise.reject(new Error("Body stream interrupted")),
+      blob: () => Promise.reject(new Error("Body stream interrupted")),
+    } as unknown as Response;
+    paidFetch.mockResolvedValue(interrupted);
+
+    const result = await purchaseResource("https://api/resources/r1", "GBUYER");
+
+    expect(result.txHash).toBe("settle349");
+    expect(result.explorerUrl).toContain("settle349");
+    expect(result.deliveryRecovery).toBeDefined();
+    expect(result.deliveryRecovery?.reason).toBe("body-interrupted");
+    expect(paidFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("parseContentDispositionFilename (#350)", () => {
+  it("prefers a UTF-8 filename* value", () => {
+    const header = "attachment; filename=\"fallback.pdf\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.pdf";
+    expect(parseContentDispositionFilename(header)).toBe("日本語.pdf");
+  });
+
+  it("handles quoted filenames containing punctuation", () => {
+    const header = 'attachment; filename="report (final) - v2, part 1; draft.pdf"';
+    expect(parseContentDispositionFilename(header)).toBe("report (final) - v2, part 1; draft.pdf");
+  });
+
+  it("returns undefined when the disposition header is missing", () => {
+    expect(parseContentDispositionFilename(undefined)).toBeUndefined();
+    expect(parseContentDispositionFilename(null)).toBeUndefined();
+    expect(parseContentDispositionFilename("")).toBeUndefined();
+  });
+});
+
+describe("purchaseResource error classification (#352)", () => {
   it("refreshes the listing and surfaces the updated amount on a 409 conflict", async () => {
     paidFetch.mockResolvedValue(
       response(
@@ -223,6 +292,8 @@ describe("purchaseResource malformed error payloads (#354)", () => {
     vi.mocked(isConnected).mockResolvedValue({ isConnected: true });
   });
 
+  it("classifies a wallet rejection with localized, actionable guidance", async () => {
+    paidFetch.mockRejectedValue(new Error("User declined access"));
   it("handles object-valued errors predictably", async () => {
     paidFetch.mockResolvedValue(
       response({ error: { code: "E_QUOTA", detail: "limit reached" } }, { ok: false, status: 402 }),
@@ -231,6 +302,13 @@ describe("purchaseResource malformed error payloads (#354)", () => {
     const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
 
     expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.code).toBe("WALLET_REJECTED");
+    expect(err.message).toMatch(/wallet/i);
+    expect(err.message).toMatch(/approve|try again/i);
+  });
+
+  it("classifies a failed payment settlement with localized, actionable guidance", async () => {
+    paidFetch.mockRejectedValue(new Error("Payment settlement failed: insufficient funds"));
     expect(err.status).toBe(402);
     expect(typeof err.message).toBe("string");
     expect(err.message.length).toBeGreaterThan(0);
@@ -244,6 +322,10 @@ describe("purchaseResource malformed error payloads (#354)", () => {
     const err = await purchaseResource("https://api/resources/r1", "GBUYER").catch((e) => e);
 
     expect(err).toBeInstanceOf(PurchaseError);
+    expect(err.code).toBe("SETTLEMENT_FAILED");
+    expect(err.message).toMatch(/settlement/i);
+    expect(err.message).toMatch(/fund|balance|retry/i);
+    expect(err.code).not.toBe("WALLET_REJECTED");
     expect(err.status).toBe(503);
     expect(err.message).toMatch(/unavailable|try again/i);
   });
