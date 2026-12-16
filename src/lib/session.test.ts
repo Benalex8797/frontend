@@ -37,4 +37,61 @@ describe("wallet sessions", () => {
   it("rejects invalid session expiration values", () => {
     expect(() => setSession({ token: "token", expiresAt: NaN })).toThrow("Invalid or expired");
   });
+
+  it("does not exchange a challenge that expires while the wallet prompt is open", async () => {
+    vi.useFakeTimers();
+    const exchangeSignature = vi.fn();
+    const expiresAt = Date.now() + 1000;
+
+    await expect(
+      authenticateWithWallet(
+        "wallet",
+        async () => {
+          vi.advanceTimersByTime(2000);
+          return "wallet-signature";
+        },
+        {
+          requestChallenge: async () => ({ challenge: "short-lived", expiresAt }),
+          exchangeSignature,
+        },
+      ),
+    ).rejects.toThrow(/expired.*sign in again/i);
+
+    expect(exchangeSignature).not.toHaveBeenCalled();
+    expect(getSessionToken()).toBeNull();
+  });
+
+  it("offers a fresh challenge after an expired sign-in attempt", async () => {
+    vi.useFakeTimers();
+    const exchangeSignature = vi
+      .fn()
+      .mockResolvedValue({ token: "fresh-token", expiresAt: Date.now() + 60_000 });
+    const requestChallenge = vi
+      .fn()
+      .mockImplementation(async () => ({ challenge: `challenge-${Date.now()}`, expiresAt: Date.now() + 1000 }));
+    const api = { requestChallenge, exchangeSignature };
+
+    await expect(
+      authenticateWithWallet(
+        "wallet",
+        async () => {
+          vi.advanceTimersByTime(2000);
+          return "stale-signature";
+        },
+        api,
+      ),
+    ).rejects.toThrow(/expired/i);
+
+    const freshChallenge = `challenge-${Date.now()}`;
+    await authenticateWithWallet("wallet", async () => "fresh-signature", api);
+
+    expect(requestChallenge).toHaveBeenCalledTimes(2);
+    expect(exchangeSignature).toHaveBeenCalledTimes(1);
+    expect(exchangeSignature).toHaveBeenCalledWith({
+      address: "wallet",
+      challenge: freshChallenge,
+      signature: "fresh-signature",
+    });
+    expect(getSessionToken()).toBe("fresh-token");
+  });
 });

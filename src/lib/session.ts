@@ -169,6 +169,13 @@ export async function authenticateWithWallet(
   }
 
   const signature = await signChallenge(challengeResponse.challenge);
+
+  // The wallet prompt can stay open past the challenge's lifetime. Never spend
+  // an expired one-time challenge: ask for a fresh sign-in instead.
+  if (Date.now() >= challengeResponse.expiresAt) {
+    throw new SessionAuthError('Sign-in challenge expired while waiting for your wallet. Sign in again to get a fresh challenge.');
+  }
+
   if (!signature) {
     throw new SessionAuthError('Wallet signature was rejected');
   }
