@@ -1,4 +1,4 @@
-import { apiFetch, getJson, isArray, readJson } from "./http.js";
+import { apiFetch, getJson, isArray, readJson, type Validator } from "./http.js";
 
 const encodePathSegment = encodeURIComponent;
 
@@ -54,8 +54,44 @@ export interface ResourceMeta {
   accessUrl: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Preview metadata must carry a string id, price and access URL to render safely. */
+const isResourceMeta: Validator = (body) =>
+  isRecord(body) &&
+  typeof body.id === "string" &&
+  typeof body.price === "string" &&
+  typeof body.accessUrl === "string";
+
 export async function fetchResourceMeta(id: string, signal?: AbortSignal): Promise<ResourceMeta> {
-  return getJson<ResourceMeta>(`/resources/${encodePathSegment(id)}/meta`, "Failed to load resource preview", { signal });
+  return getJson<ResourceMeta>(
+    `/resources/${encodePathSegment(id)}/meta`,
+    "Failed to load resource preview",
+    { signal },
+    isResourceMeta,
+  );
+}
+
+/** Catalog fields a resource card needs in order to render and open. */
+const CATALOG_ROW_STRING_FIELDS = [
+  "id",
+  "title",
+  "price",
+  "resourceType",
+  "walletAddress",
+  "verificationStatus",
+  "onchainStatus",
+  "accessUrl",
+] as const;
+
+function isUsableCatalogRow(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    CATALOG_ROW_STRING_FIELDS.every((field) => typeof value[field] === "string") &&
+    typeof value.listed === "boolean"
+  );
 }
 
 export async function fetchCatalog(filters?: CatalogFilters, signal?: AbortSignal): Promise<unknown[]> {
@@ -69,12 +105,13 @@ export async function fetchCatalog(filters?: CatalogFilters, signal?: AbortSigna
     params.set("resourceType", filters.resourceType);
 
   const qs = params.toString();
-  return getJson<unknown[]>(
+  const rows = await getJson<unknown[]>(
     `/resources${qs ? `?${qs}` : ""}`,
     "Couldn't load the catalog",
     { signal },
     isArray,
   );
+  return rows.filter(isUsableCatalogRow);
 }
 
 /** Resources owned by the API key holder. Callers supply the row shape. */
@@ -178,9 +215,18 @@ export async function prepareSetPrice(
  * On-chain registry stats for the sidebar. Non-critical, so it never throws;
  * null means "unknown" and the UI hides the stat rather than showing a fake 0.
  */
+/** Non-negative integer registry count, or null when the value is unusable. */
+function parseRegistryCount(body: unknown): number | null {
+  if (!isRecord(body)) return null;
+  const count = body.resourceCount;
+  return typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : null;
+}
+
 export async function fetchRegistryStatus(): Promise<{ resourceCount: number } | null> {
   try {
-    return await getJson<{ resourceCount: number }>("/registry/status", "Registry unavailable");
+    const body = await getJson<unknown>("/registry/status", "Registry unavailable");
+    const resourceCount = parseRegistryCount(body);
+    return resourceCount === null ? null : { resourceCount };
   } catch {
     return null;
   }
