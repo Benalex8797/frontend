@@ -98,7 +98,8 @@ export function useWalletConnection(): WalletState {
 
   // ── Account switches ──────────────────────────────────────────────────────
   // Freighter has no account-change event here, so re-read the active account
-  // whenever the window regains focus (the user usually switches in the extension).
+  // whenever the window regains focus (the user usually switches in the extension)
+  // or a background tab becomes visible, which doesn't always fire a focus event.
   useEffect(() => {
     if (status !== "connected") return;
 
@@ -118,10 +119,16 @@ export function useWalletConnection(): WalletState {
       }
     };
 
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+
     window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       cancelled = true;
       window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [status, address]);
 

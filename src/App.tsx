@@ -12,11 +12,15 @@ import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { useTheme } from "./hooks/useTheme.js";
 import { useAsync } from "./hooks/useAsync.js";
 import { useCatalog } from "./hooks/useCatalog.js";
+import { useCatalogSync } from "./hooks/useCatalogSync.js";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.js";
 import { useWalletConnection } from "./hooks/useWalletConnection.js";
 import { useKeyboardShortcuts, type ShortcutMap } from "./hooks/useKeyboardShortcuts.js";
+import { useOptimisticOverrides } from "./hooks/useOptimisticOverrides.js";
 import { fetchRegistryStatus } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
+import { lowestPrice, priceOf, sameFilters } from "./lib/catalog.js";
+import { buildPreviewLink, readPreviewId, syncPreviewId } from "./lib/previewLink.js";
 import { loadLocale } from "./i18n/config.js";
 import { authenticateWithWallet, getSessionToken, clearSession, authState } from "./lib/session.js";
 import { sessionApi } from "./api/session.js";
@@ -43,9 +47,12 @@ type ActiveModal =
   | { kind: "editPrice";          resource: Resource }
   | { kind: "transferOwnership";  resource: Resource }
   | { kind: "register";           resource: Resource }
-  | { kind: "preview";            resource: Resource }
-  | { kind: "buy";                resource: Resource }
+  | { kind: "preview";            resourceId: string }
+  | { kind: "buy";                resource: Pick<Resource, "title" | "price" | "walletAddress" | "accessUrl"> }
   | null;
+
+/** A creator edit confirmed at `at` (ms since epoch), shown until the catalog catches up. */
+interface ConfirmedEdit { id: string; at: number; patch: Partial<Resource> }
 
 type Tab = "catalog" | "dashboard" | "analytics" | "leaderboard" | "purchases" | "agent";
 type SortKey = "featured" | "price_asc" | "price_desc" | "title";
@@ -56,11 +63,6 @@ const SORT_OPTIONS: { value: SortKey; labelKey: string }[] = [
   { value: "price_desc", labelKey: "catalog.sort_price_desc" },
   { value: "title", labelKey: "catalog.sort_title" },
 ];
-
-const priceOf = (r: Resource) => {
-  const n = Number.parseFloat(r.price);
-  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
-};
 
 /** Client-side ordering; "featured" keeps the server's order. */
 function sortResources(list: Resource[], sort: SortKey): Resource[] {
@@ -109,6 +111,11 @@ function hasActiveFilters(f: CatalogFilters): boolean {
   );
 }
 
+/** Value comparison: clearing a search creates a new but equivalent filter object. */
+function sameFilters(a: CatalogFilters, b: CatalogFilters): boolean {
+  return (Object.keys(DEFAULT_FILTERS) as (keyof CatalogFilters)[]).every((key) => a[key] === b[key]);
+}
+
 /* ─── icons ─────────────────────────────────────────────────────────────── */
 const iconProps = {
   className: "synapse-nav-item__icon", fill: "none", viewBox: "0 0 18 18",
@@ -147,12 +154,16 @@ function LazyModalFallback() {
    App
 ═══════════════════════════════════════════════════════════════════════════ */
 export default function App() {
-  const [activeModal, setActiveModal]   = useState<ActiveModal>(null);
+  const [activeModal, setActiveModal]   = useState<ActiveModal>(() => {
+    // A shared link (?preview=<id>) opens its preview over the catalog.
+    const resourceId = readPreviewId();
+    return resourceId ? { kind: "preview", resourceId } : null;
+  });
   const [toast, setToast]               = useState<{ id: number; message: string; fallbackUrl?: string } | null>(null);
   /** Monotonic counter so consecutive identical notifications still get a fresh toast identity. */
   const toastIdRef                     = useRef(0);
   const [filters, setFilters]           = useState<CatalogFilters>(DEFAULT_FILTERS);
-  const [overrides, setOverrides]       = useState<Record<string, { source: Resource[] | null; patch: Partial<Resource> }>>({});
+  const [edits, setEdits]               = useState<ConfirmedEdit[]>([]);
   const [tab, setTab]                   = useState<Tab>("catalog");
   const [showPublish, setShowPublish]   = useState(false);
   const [sidebarOpen, setSidebarOpen]   = useState(false);
@@ -163,6 +174,7 @@ export default function App() {
   /** id → title for every resource seen, so Purchases can name what was bought. */
   const [resourceTitles, setResourceTitles] = useState<Record<string, string>>({});
   const searchInputRef                  = useRef<HTMLInputElement>(null);
+  const menuButtonRef                   = useRef<HTMLButtonElement>(null);
   const { theme, toggleTheme }          = useTheme();
   const wallet                          = useWalletConnection();
   const { t, i18n }                     = useTranslation();
@@ -182,17 +194,23 @@ export default function App() {
     stale: catalogStale,
     syncedAt: catalogSyncedAt,
     loadedFilters,
+    requestedAt,
   } = useCatalog<Resource>(debouncedFilters);
+  const announcePublish = useCatalogSync(retryResources);
 
   /* registry stats */
   const { data: registryData } = useAsync(() => fetchRegistryStatus(), []);
 
+  const { resources, applyOverride } = useOptimisticOverrides<Resource>(rawResources);
   const resources = useMemo((): Resource[] => {
     if (!rawResources) return [];
-    
-    // A fresh server response supersedes optimistic edits from the previous response.
-    return rawResources.map((r) => ({ ...r, ...(overrides[r.id]?.source === rawResources ? overrides[r.id].patch : {}) }));
-  }, [rawResources, overrides]);
+
+    // Only a response requested after an edit was confirmed supersedes it; one
+    // already in flight at that point can still carry the old values.
+    const pending = edits.filter((edit) => edit.at >= requestedAt);
+    return rawResources.map((r) =>
+      pending.reduce((row, edit) => (edit.id === r.id ? { ...row, ...edit.patch } : row), r));
+  }, [rawResources, edits, requestedAt]);
 
   useEffect(() => {
     if (resourcesStatus !== "success" || !loadedFilters || hasActiveFilters(loadedFilters)) return;
@@ -215,20 +233,23 @@ export default function App() {
 
   const heroStats = useMemo(() => {
     const list = unfiltered ?? resources;
-    const prices = list.map(priceOf).filter(Number.isFinite);
-    const lowest = prices.length ? list.find((r) => priceOf(r) === Math.min(...prices))?.price ?? null : null;
     return {
       listings: list.length,
       verified: list.filter((r) => r.verificationStatus === "verified").length,
-      lowest,
+      lowest: lowestPrice(list),
     };
   }, [unfiltered, resources]);
 
   const applyOverride = useCallback((id: string, patch: Partial<Resource>) => {
-    setOverrides((prev) => ({ ...prev, [id]: { source: rawResources, patch: { ...(prev[id]?.source === rawResources ? prev[id].patch : {}), ...patch } } }));
-  }, [rawResources]);
+    const at = Date.now();
+    setEdits((prev) => [...prev.filter((edit) => edit.at >= requestedAt), { id, at, patch }]);
+  }, [requestedAt]);
 
   const closeModal = useCallback(() => setActiveModal(null), []);
+
+  // Keep the address bar shareable while a preview is open, and clean after it closes.
+  const previewId = activeModal?.kind === "preview" ? activeModal.resourceId : null;
+  useEffect(() => syncPreviewId(previewId), [previewId]);
   const dismissToast = useCallback(() => setToast(null), []);
   const closeShortcutsHelp = useCallback(() => setShowShortcutsHelp(false), []);
 
@@ -238,10 +259,10 @@ export default function App() {
     setToast({ id: toastIdRef.current, message, fallbackUrl });
   }, []);
 
-  const handleCopyUrl = useCallback(async (url: string) => {
+  const handleCopyUrl = useCallback(async (url: string, copiedMessage = t("catalog.url_copied")) => {
     try {
       await navigator.clipboard.writeText(url);
-      showToast(t("catalog.url_copied"));
+      showToast(copiedMessage);
     } catch {
       showToast(t("catalog.copy_this_url"), url);
     }
@@ -260,22 +281,23 @@ export default function App() {
   const toggleLanguage = useCallback(async () => {
     const next = i18n.language === "en" ? "es" : "en";
     try {
-
       await loadLocale(next);
-
     } catch (error) {
-
+      // Switching without the messages would leave the UI and <html lang> disagreeing.
       console.error("Failed to load locale", error);
-
+      showToast(t("language.load_failed"));
+      return;
     }
     await i18n.changeLanguage(next);
     document.documentElement.lang = next;
-  }, [i18n]);
+  }, [i18n, showToast, t]);
 
   const goTo = useCallback((next: Tab) => {
     setTab(next);
+    // The mobile menu slides away with the activated item, so hand focus back to its toggle.
+    if (sidebarOpen) menuButtonRef.current?.focus();
     setSidebarOpen(false);
-  }, []);
+  }, [sidebarOpen]);
 
   /* ── Wallet-signature login ──────────────────────────────────────────── */
   const signIn = useCallback(async () => {
@@ -316,6 +338,14 @@ export default function App() {
   // skeletons on the very first load.
   const isRefreshing  = resourcesStatus === "loading" || filters !== debouncedFilters;
   const isFirstLoad   = (resourcesStatus === "idle" || resourcesStatus === "loading") && !rawResources;
+  // A failed refresh keeps the listings already loaded for these same filters.
+  const refreshFailed = resourcesStatus === "error" && resources.length > 0 &&
+    loadedFilters !== null && sameFilters(loadedFilters, debouncedFilters);
+  // An expired session leaves the user on the gated page; keep its navigation too.
+  const showCreatorNav = isAuthenticated || CREATOR_TABS.includes(tab);
+  // Counts describe the loaded query, which can lag behind (or outlive) the requested one.
+  const countsCurrent = loadedFilters !== null && sameFilters(loadedFilters, filters);
+  const countStatus   = countsCurrent ? "current" : isRefreshing || resourcesStatus === "idle" ? "pending" : "unavailable";
   const registryCount = registryData?.resourceCount ?? null;
   const filtersActive = hasActiveFilters(debouncedFilters);
 
@@ -345,12 +375,12 @@ export default function App() {
       },
     };
     TAB_HOTKEYS.forEach((target, i) => {
-      if (!isAuthenticated && CREATOR_TABS.includes(target)) return;
+      if (!showCreatorNav && CREATOR_TABS.includes(target)) return;
       map[`tab-${target}`] = { key: String(i + 1), handler: () => goTo(target) };
     });
     if (isAuthenticated) map.publish = { key: "p", handler: () => setShowPublish(true) };
     return map;
-  }, [activeModal, showPublish, sidebarOpen, toggleTheme, toggleLanguage, goTo, isAuthenticated]);
+  }, [activeModal, showPublish, sidebarOpen, toggleTheme, toggleLanguage, goTo, isAuthenticated, showCreatorNav]);
 
   // While the help dialog is open it owns the keyboard (it handles Escape).
   useKeyboardShortcuts(shortcuts, !showShortcutsHelp);
@@ -361,7 +391,7 @@ export default function App() {
     const help = t("shortcuts.group_help");
     return [
       ...TAB_HOTKEYS
-        .filter((target) => isAuthenticated || !CREATOR_TABS.includes(target))
+        .filter((target) => showCreatorNav || !CREATOR_TABS.includes(target))
         .map((target) => ({ keys: String(TAB_HOTKEYS.indexOf(target) + 1), description: t(TAB_SHORTCUT_KEYS[target]), group: nav })),
       { keys: "/", description: t("shortcuts.search"), group: actions },
       ...(isAuthenticated ? [{ keys: "P", description: t("shortcuts.publish"), group: actions }] : []),
@@ -370,7 +400,7 @@ export default function App() {
       { keys: "?", description: t("shortcuts.show_shortcuts"), group: help },
       { keys: "Esc", description: t("shortcuts.escape"), group: help },
     ];
-  }, [t, isAuthenticated]);
+  }, [t, isAuthenticated, showCreatorNav]);
 
   /* ── Sidebar ─────────────────────────────────────────────────────────── */
   const renderNavItem = (target: Tab) => (
@@ -398,14 +428,16 @@ export default function App() {
         <div className="synapse-nav-label">{t("app.nav_marketplace")}</div>
         {MARKETPLACE_TABS.map(renderNavItem)}
 
-        {isAuthenticated && (
+        {showCreatorNav && (
           <div className="synapse-nav-group">
             <div className="synapse-nav-label">{t("app.nav_creator")}</div>
             {CREATOR_TABS.map(renderNavItem)}
-            <button className="synapse-nav-item" onClick={() => { setShowPublish(true); setSidebarOpen(false); }}>
-              <svg {...iconProps}><path d="M9 3v12M3 9h12"/></svg>
-              <span>{t("app.publish_resource")}</span>
-            </button>
+            {isAuthenticated && (
+              <button className="synapse-nav-item" onClick={() => { setShowPublish(true); setSidebarOpen(false); }}>
+                <svg {...iconProps}><path d="M9 3v12M3 9h12"/></svg>
+                <span>{t("app.publish_resource")}</span>
+              </button>
+            )}
           </div>
         )}
       </nav>
@@ -509,7 +541,7 @@ export default function App() {
   /* ── Topbar ──────────────────────────────────────────────────────────── */
   const renderTopbar = () => (
     <header className="synapse-topbar">
-      <button className="synapse-icon-btn synapse-topbar__menu-btn"
+      <button ref={menuButtonRef} className="synapse-icon-btn synapse-topbar__menu-btn"
         onClick={() => setSidebarOpen((open) => !open)}
         aria-label={t("app.toggle_menu")} aria-expanded={sidebarOpen} aria-controls="app-sidebar">
         <svg width="18" height="18" fill="none" viewBox="0 0 18 18" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" aria-hidden="true">
@@ -533,7 +565,7 @@ export default function App() {
   /* ── Catalog tab ─────────────────────────────────────────────────────── */
   const renderCatalogBody = () => {
     if (isFirstLoad) return <ResourceGridSkeleton count={6} />;
-    if (resourcesStatus === "error") {
+    if (resourcesStatus === "error" && !refreshFailed) {
       return <ErrorBanner message={resourcesError ?? t("errors.generic_description")} onRetry={retryResources} />;
     }
     if (resources.length === 0 && resourcesStatus === "success") {
@@ -564,7 +596,7 @@ export default function App() {
       <div className="synapse-resource-grid" aria-busy={isRefreshing}>
         {sortedResources.map((r) => (
           <ResourceCard key={r.id} resource={r}
-            onPreview={(res) => setActiveModal({ kind: "preview", resource: res })}
+            onPreview={(res) => setActiveModal({ kind: "preview", resourceId: res.id })}
             onBuy={(res) => setActiveModal({ kind: "buy", resource: res })} />
         ))}
       </div>
@@ -579,7 +611,7 @@ export default function App() {
           <h2 id="hero-title" className="synapse-hero__title">{t("app.hero_title")}</h2>
           <p className="synapse-hero__lead">{t("app.page_catalog_desc")}</p>
         </div>
-        {!isFirstLoad && resourcesStatus !== "error" && (
+        {!isFirstLoad && (resourcesStatus !== "error" || refreshFailed) && (
           <dl className="synapse-hero__stats">
             <div className="synapse-hero__stat">
               <dt>{t("app.stat_listings")}</dt>
@@ -611,6 +643,8 @@ export default function App() {
         filters={filters}
         total={unfiltered?.length ?? resources.length}
         filtered={resources.length}
+        countFilters={loadedFilters}
+        countStatus={countStatus}
         onChange={setFilters}
         onReset={() => setFilters(DEFAULT_FILTERS)}
         searchInputRef={searchInputRef}
@@ -628,14 +662,37 @@ export default function App() {
         }
       />
 
+      {refreshFailed && (
+        <div className="mb-4">
+          <ErrorBanner message={t("catalog.refresh_failed")} hint={t("catalog.refresh_failed_hint")} onRetry={retryResources} />
+        </div>
+      )}
+
       {renderCatalogBody()}
     </>
+  );
+
+  /* ── Expired session (gated pages) ───────────────────────────────────── */
+  const renderSessionExpired = () => (
+    <div className="synapse-empty" role="status">
+      <h2 className="synapse-empty__title">{t("app.session_expired_title")}</h2>
+      <p className="synapse-empty__body">{t("app.session_expired_body")}</p>
+      <button className="synapse-btn synapse-btn--primary" onClick={() => void signIn()}
+        disabled={signingIn} aria-busy={signingIn || undefined}>
+        {t("app.sign_in")}
+      </button>
+    </div>
   );
 
   /* ─────────────────────────────────────────────────────────────────────── */
   return (
     <div className="synapse-shell">
       <a href="#main-content" className="synapse-skip-link">{t("app.skip_to_content")}</a>
+
+      {/* aria-current marks the active item; this announces it when the section changes. */}
+      <p className="synapse-sr-only" aria-live="polite">
+        {t("app.current_section", { section: t(TAB_TITLE_KEYS[tab]) })}
+      </p>
 
       {sidebarOpen && <div className="synapse-scrim" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
 
@@ -666,6 +723,7 @@ export default function App() {
               <AgentStatusPage />
             </Suspense>
           )}
+          {CREATOR_TABS.includes(tab) && !isAuthenticated && renderSessionExpired()}
           {tab === "dashboard" && isAuthenticated && (
             <Suspense fallback={<LazyFallback label={t("app.loading")} />}>
               <CreatorDashboard apiKey={sessionToken ?? ""}
@@ -686,9 +744,14 @@ export default function App() {
       {/* ── Modals ──────────────────────────────────────────────────────── */}
       {activeModal?.kind === "preview" && (
         <Suspense fallback={<LazyModalFallback />}>
-          <ResourcePreviewModal resourceId={activeModal.resource.id}
-            onClose={closeModal} onCopyUrl={handleCopyUrl}
-            onBuy={() => setActiveModal({ kind: "buy", resource: activeModal.resource })} />
+          <ResourcePreviewModal resourceId={activeModal.resourceId}
+            onClose={closeModal} onCopyUrl={(url) => void handleCopyUrl(url)}
+            onCopyLink={() => void handleCopyUrl(buildPreviewLink(activeModal.resourceId), t("preview.link_copied"))}
+            onBuy={(meta) => setActiveModal({
+              kind: "buy",
+              // A shared link can point at a listing outside the loaded catalog.
+              resource: resources.find((r) => r.id === meta.id) ?? { ...meta, walletAddress: meta.publisherWallet },
+            })} />
         </Suspense>
       )}
       {activeModal?.kind === "buy" && (
@@ -726,7 +789,7 @@ export default function App() {
       {showPublish && isAuthenticated && (
         <Suspense fallback={<LazyModalFallback />}>
           <PublishModal apiKey={sessionToken ?? ""} onClose={() => setShowPublish(false)}
-            onPublished={() => retryResources()} />
+            onPublished={() => { retryResources(); announcePublish(); }} />
         </Suspense>
       )}
       <KeyboardShortcutsHelp isOpen={showShortcutsHelp} onClose={closeShortcutsHelp} shortcuts={shortcutHelpItems} />

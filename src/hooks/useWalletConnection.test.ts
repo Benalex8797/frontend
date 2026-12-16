@@ -77,6 +77,24 @@ describe("useWalletConnection", () => {
     expect(localStorage.getItem("synapsvault-wallet")).toBeNull();
   });
 
+  it("adopts an account switched while the tab was hidden once it becomes visible (#363)", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const { result } = renderHook(() => useWalletConnection());
+    await act(() => result.current.connect());
+
+    freighter.getAddress.mockResolvedValue({ address: "GSWITCHED" });
+    visibility.mockReturnValue("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(freighter.getAddress).not.toHaveBeenCalled();
+    expect(result.current.address).toBe(ADDRESS);
+
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(result.current.address).toBe("GSWITCHED"));
+    expect(localStorage.getItem("synapsvault-wallet")).toBe("GSWITCHED");
+    visibility.mockRestore();
+  });
+
   it("disconnect forgets the address", async () => {
     const { result } = renderHook(() => useWalletConnection());
     await act(() => result.current.connect());
