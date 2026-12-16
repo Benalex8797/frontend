@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { authenticateWithWallet, clearSession, getSessionToken, setSession } from "./session.js";
+import { getJson } from "../api/http.js";
+import { authState, authenticateWithWallet, clearSession, getSessionToken, setSession } from "./session.js";
 
-afterEach(() => { clearSession(); localStorage.clear(); vi.useRealTimers(); });
+afterEach(() => { clearSession(); localStorage.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("wallet sessions", () => {
   it("expires credentials and clears persisted state", () => {
@@ -76,6 +77,31 @@ describe("wallet sessions", () => {
     vi.advanceTimersByTime(1);
     expect(getSessionToken()).toBeNull();
     expect(sessionStorage.getItem("session_token")).toBeNull();
+  });
+
+  it("clears the active session when the server rejects it as invalid", async () => {
+    setSession({ token: "server-token", expiresAt: Date.now() + 60_000, address: "wallet" });
+    const authenticatedStates: boolean[] = [];
+    const unsubscribe = authState.subscribe((state) => authenticatedStates.push(state.authenticated));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ error: "Invalid API key", code: "UNAUTHORIZED", requestId: "req_1" }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(getJson("/publishers/me/resources", "Failed to fetch your resources")).rejects.toMatchObject({
+      kind: "http",
+      status: 401,
+    });
+
+    expect(getSessionToken()).toBeNull();
+    expect(sessionStorage.getItem("session_token")).toBeNull();
+    expect(authenticatedStates.at(-1)).toBe(false);
+    unsubscribe();
   });
 
   it("restores a session only with the wallet account that authenticated it", async () => {

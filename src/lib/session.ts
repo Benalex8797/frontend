@@ -1,4 +1,4 @@
-import { setTokenProvider } from '../api/http.js';
+import { setTokenProvider, setUnauthorizedHandler } from '../api/http.js';
 
 type Subscriber<T> = (value: T) => void;
 interface Readable<T> { subscribe: (subscriber: Subscriber<T>) => () => void }
@@ -281,3 +281,8 @@ if (currentSession) setSession(currentSession);
 else syncStore();
 
 setTokenProvider(getSessionToken);
+// A 401 from the API means the server no longer accepts the session: clear it
+// so the gated page prompts for authentication while keeping its route/state.
+setUnauthorizedHandler(() => {
+  if (currentSession) clearSession();
+});

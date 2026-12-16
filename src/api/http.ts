@@ -86,6 +86,13 @@ export function setTokenProvider(provider: TokenProvider | null): void {
   tokenProvider = provider;
 }
 
+/** Invoked when an authenticated API request is rejected with HTTP 401. */
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 /** Merge the Authorization header into `init` when a session token exists. */
 function withAuth(init?: RequestInit): RequestInit | undefined {
   const token = tokenProvider?.() ?? null;
@@ -163,6 +170,7 @@ async function readErrorMessage(res: Response): Promise<string | undefined> {
  * `fallback` is used when the backend gives no error message of its own.
  */
 export async function ensureOk(res: Response, fallback: string): Promise<void> {
+  if (res.status === 401) unauthorizedHandler?.();
   if (UNREACHABLE_STATUSES.has(res.status)) throw unreachable(res.status);
   if (isHtml(res)) throw misconfigured(res.status);
   if (res.ok) return;
