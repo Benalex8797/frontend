@@ -45,8 +45,8 @@ function writeStored(address: string | null): void {
  *   which opens Freighter's approval prompt and resolves with the address.
  * - On mount, a previously connected address is restored silently when
  *   Freighter still reports this site as allowed (no prompt).
- * - disconnect() forgets the address locally. Freighter has no programmatic
- *   revoke; users remove site access from the extension itself.
+ * - disconnect() forgets the address locally, in every open tab. Freighter has
+ *   no programmatic revoke; users remove site access from the extension itself.
  */
 export function useWalletConnection(): WalletState {
   const [status, setStatus] = useState<WalletStatus>(() => (readStored() ? "restoring" : "disconnected"));
@@ -54,12 +54,18 @@ export function useWalletConnection(): WalletState {
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<WalletErrorCode | null>(null);
 
+  // Identifies the newest wallet operation. Freighter calls can't be cancelled,
+  // so a response is ignored once a later operation (or a disconnect) has begun.
+  const operationRef = useRef(0);
+
   // ── Restore on mount ──────────────────────────────────────────────────────
   useEffect(() => {
     const stored = readStored();
     if (!stored) return;
 
+    const operation = ++operationRef.current;
     let cancelled = false;
+    const superseded = () => cancelled || operation !== operationRef.current;
     (async () => {
       try {
         const freighter = await loadFreighter();
@@ -67,7 +73,7 @@ export function useWalletConnection(): WalletState {
           freighter.isConnected(),
           freighter.isAllowed(),
         ]);
-        if (cancelled) return;
+        if (superseded()) return;
         // Freighter reported an error: treat as transient and keep the stored address.
         if (connected.error || allowed.error) throw new Error("freighter error");
 
@@ -79,14 +85,14 @@ export function useWalletConnection(): WalletState {
         }
 
         const result = await freighter.getAddress();
-        if (cancelled) return;
+        if (superseded()) return;
         if (result.error || !result.address) throw new Error("no address");
         writeStored(result.address);
         setAddress(result.address);
         setStatus("connected");
       } catch {
         // Transient failure (extension or network glitch): keep the stored address so a reload can retry.
-        if (cancelled) return;
+        if (superseded()) return;
         setStatus("disconnected");
       }
     })();
@@ -105,11 +111,12 @@ export function useWalletConnection(): WalletState {
 
     let cancelled = false;
     const refresh = async () => {
+      const operation = ++operationRef.current;
       try {
         const freighter = await loadFreighter();
         const result = await freighter.getAddress();
         // Transient errors keep the current address; a real account is adopted.
-        if (cancelled || result.error || !result.address) return;
+        if (cancelled || operation !== operationRef.current || result.error || !result.address) return;
         if (result.address !== address) {
           writeStored(result.address);
           setAddress(result.address);
@@ -133,12 +140,33 @@ export function useWalletConnection(): WalletState {
   }, [status, address]);
 
   // ── Connect ───────────────────────────────────────────────────────────────
+  const connect = useCallback(async () => {
+    const operation = ++operationRef.current;
+    const superseded = () => operation !== operationRef.current;
+    setError(null);
+    setErrorCode(null);
+    setStatus("connecting");
   const connectInFlightRef = useRef<Promise<string | null> | null>(null);
 
   const connect = useCallback(() => {
     // Coalesce concurrent calls so only one Freighter permission prompt is shown.
     if (connectInFlightRef.current) return connectInFlightRef.current;
 
+      const installed = await freighter.isConnected();
+      if (superseded()) return null;
+      if (installed.error || !installed.isConnected) {
+        setError(
+          `Freighter wallet not found. Install the Freighter browser extension from ${FREIGHTER_INSTALL_URL}, then reload this page.`,
+        );
+        setErrorCode(FREIGHTER_NOT_FOUND_CODE);
+        setStatus("error");
+        return null;
+      }
+
+      // Opens Freighter's "connect to this site" prompt if not yet allowed.
+      const access = await freighter.requestAccess();
+      if (superseded()) return null;
+      if (access.error || !access.address) {
     const promise = (async (): Promise<string | null> => {
       setError(null);
       setErrorCode(null);
@@ -188,6 +216,22 @@ export function useWalletConnection(): WalletState {
       }
     })();
 
+      writeStored(access.address);
+      setAddress(access.address);
+      setStatus("connected");
+      return access.address;
+    } catch (err) {
+      if (superseded()) return null;
+      setError(
+        freighterErrorMessage(
+          err,
+          "Failed to connect wallet. Make sure Freighter is installed and unlocked, then try again.",
+        ),
+      );
+      setErrorCode(isFreighterNotFoundError(err) ? FREIGHTER_NOT_FOUND_CODE : null);
+      setStatus("error");
+      return null;
+    }
     connectInFlightRef.current = promise;
     void promise.finally(() => {
       if (connectInFlightRef.current === promise) connectInFlightRef.current = null;
@@ -196,13 +240,27 @@ export function useWalletConnection(): WalletState {
   }, []);
 
   // ── Disconnect ────────────────────────────────────────────────────────────
-  const disconnect = useCallback(() => {
-    writeStored(null);
+  const clearConnection = useCallback(() => {
+    operationRef.current += 1;
     setAddress(null);
     setStatus("disconnected");
     setError(null);
     setErrorCode(null);
   }, []);
+
+  const disconnect = useCallback(() => {
+    writeStored(null);
+    clearConnection();
+  }, [clearConnection]);
+
+  // Storage events only fire in the other tabs, when one of them disconnects.
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if ((event.key === STORAGE_KEY || event.key === null) && !readStored()) clearConnection();
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [clearConnection]);
 
   return { status, address, error, errorCode, connect, disconnect };
 }

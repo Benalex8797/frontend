@@ -105,6 +105,76 @@ describe("useWalletConnection", () => {
     expect(localStorage.getItem("synapsvault-wallet")).toBeNull();
   });
 
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  }
+
+  it("stays disconnected when a pending connect is approved late (#361)", async () => {
+    const access = deferred<{ address: string }>();
+    freighter.requestAccess.mockReturnValue(access.promise);
+    const { result } = renderHook(() => useWalletConnection());
+    let connecting!: Promise<string | null>;
+    act(() => { connecting = result.current.connect(); });
+    await waitFor(() => expect(freighter.requestAccess).toHaveBeenCalled());
+
+    act(() => result.current.disconnect());
+    await act(async () => access.resolve({ address: ADDRESS }));
+
+    await expect(connecting).resolves.toBeNull();
+    expect(result.current).toMatchObject({ status: "disconnected", address: null, error: null });
+    expect(localStorage.getItem("synapsvault-wallet")).toBeNull();
+  });
+
+  it("stays disconnected when a pending restore responds late (#361)", async () => {
+    localStorage.setItem("synapsvault-wallet", ADDRESS);
+    const restored = deferred<{ address: string }>();
+    freighter.getAddress.mockReturnValue(restored.promise);
+    const { result } = renderHook(() => useWalletConnection());
+    await waitFor(() => expect(freighter.getAddress).toHaveBeenCalled());
+
+    act(() => result.current.disconnect());
+    await act(async () => restored.resolve({ address: ADDRESS }));
+
+    expect(result.current).toMatchObject({ status: "disconnected", address: null });
+    expect(localStorage.getItem("synapsvault-wallet")).toBeNull();
+  });
+
+  it.each([
+    ["reverse", [1, 0]],
+    ["start", [0, 1]],
+  ])("applies only the newest focus check when they resolve in %s order (#362)", async (_name, order) => {
+    const { result } = renderHook(() => useWalletConnection());
+    await act(() => result.current.connect());
+    const checks = [deferred<{ address: string }>(), deferred<{ address: string }>()];
+    freighter.getAddress.mockReturnValueOnce(checks[0].promise).mockReturnValueOnce(checks[1].promise);
+
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(freighter.getAddress).toHaveBeenCalledTimes(1));
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(freighter.getAddress).toHaveBeenCalledTimes(2));
+    for (const i of order) await act(async () => checks[i].resolve({ address: ["GOLDER", "GNEWEST"][i] }));
+
+    expect(result.current.address).toBe("GNEWEST");
+    expect(localStorage.getItem("synapsvault-wallet")).toBe("GNEWEST");
+  });
+
+  it("clears the connection without a prompt when another tab disconnects (#364)", async () => {
+    localStorage.setItem("synapsvault-wallet", ADDRESS);
+    const { result } = renderHook(() => useWalletConnection());
+    await waitFor(() => expect(result.current.status).toBe("connected"));
+
+    // jsdom shares one window, so deliver the event the browser sends to other tabs.
+    const notify = () => act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "synapsvault-wallet" })); });
+    localStorage.setItem("synapsvault-wallet", "GOTHERTAB");
+    notify();
+    expect(result.current.status).toBe("connected");
+
+    localStorage.removeItem("synapsvault-wallet");
+    notify();
+    expect(result.current).toMatchObject({ status: "disconnected", address: null, error: null });
+    expect(freighter.requestAccess).not.toHaveBeenCalled();
   it("coalesces repeated connect calls into a single permission prompt", async () => {
     const { result } = renderHook(() => useWalletConnection());
 

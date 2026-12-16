@@ -71,6 +71,8 @@ export function useBuyResource(address: string | null): BuyState {
   const [receiptId, setReceiptId] = useState<string | null>(null);
   // Guards against overlapping clicks resolving out of order.
   const inFlight = useRef(false);
+  // Identifies the current purchase; changes when it is abandoned (reset or unmount).
+  const runRef = useRef(0);
   // Remembers the last paid URL so delivery can be retried without paying again.
   const lastAccessUrl = useRef<string | null>(null);
   const lastAddress = useRef<string | null>(null);
@@ -88,6 +90,7 @@ export function useBuyResource(address: string | null): BuyState {
 
       const initiatingAddress = address;
       inFlight.current = true;
+      const run = ++runRef.current;
       setStatus("paying");
       setError(null);
       setErrorCode(null);
@@ -104,6 +107,12 @@ export function useBuyResource(address: string | null): BuyState {
         const mismatch = await checkNetwork(expectedNetworkPassphrase());
         if (mismatch) throw new PurchaseError(mismatch);
 
+        const purchase = await purchaseResource(accessUrl, address);
+        if (run !== runRef.current) {
+          // Nothing will render this result, so no effect cleanup will release it.
+          if (purchase.download) URL.revokeObjectURL(purchase.download.objectUrl);
+          return;
+        }
         const purchase = await purchaseResource(accessUrl, initiatingAddress);
         // Discard the result if the wallet changed while the purchase was in flight.
         if (currentAddress.current !== initiatingAddress) return;
@@ -115,6 +124,7 @@ export function useBuyResource(address: string | null): BuyState {
         setDeliveryStatus(purchase.deliveryStatus ?? null);
         setStatus("success");
       } catch (err) {
+        if (run !== runRef.current) return;
         // Discard the error if the wallet changed while the purchase was in flight.
         if (currentAddress.current !== initiatingAddress) return;
         // Preserve settlement details even when delivery fails after payment.
@@ -168,7 +178,7 @@ export function useBuyResource(address: string | null): BuyState {
           setStatus("error");
         }
       } finally {
-        inFlight.current = false;
+        if (run === runRef.current) inFlight.current = false;
       }
     },
     [address],
@@ -213,6 +223,7 @@ export function useBuyResource(address: string | null): BuyState {
   }, [address, settlementRef]);
 
   const reset = useCallback(() => {
+    runRef.current += 1;
     // Only clear UI state; the in-flight guard stays set until the original
     // purchase settles so a second attempt cannot overlap it.
     inFlight.current = false;
@@ -228,6 +239,8 @@ export function useBuyResource(address: string | null): BuyState {
     // Intentionally retain receiptId so a receipt route stays available after dismissal.
   }, []);
 =======
+
+  useEffect(() => () => { runRef.current += 1; }, []);
 
   // Revoke object URLs when the result changes or the component unmounts to avoid blob leaks.
   useEffect(() => {
