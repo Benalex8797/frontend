@@ -203,4 +203,67 @@ describe("BuyModal", () => {
     await user.click(screen.getByRole("button", { name: /copy access url instead/i }));
     expect(onCopyUrl).toHaveBeenCalledWith(defaultProps.accessUrl);
   });
+
+  it("shows the updated amount on a price conflict and requires confirmation before another wallet prompt", async () => {
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "error",
+      result: null,
+      error: "Price changed from 1.50 to 2.25 USDC. Please confirm the updated amount.",
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/2\.25 usdc/i)).toBeInTheDocument();
+    expect(mockBuy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /confirm updated amount/i }));
+    expect(mockBuy).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to buyer confirmation when the quoted amount changes before signing", async () => {
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "error",
+      result: null,
+      error: "Quoted amount changed. Review the updated price before signing.",
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/quoted amount changed/i)).toBeInTheDocument();
+    expect(mockBuy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /confirm updated amount/i }));
+    expect(mockBuy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the receipt link available after dismissing the purchase confirmation", async () => {
+    vi.mocked(useBuyResource).mockReturnValue({
+      status: "success",
+      result: {
+        url: "https://example.com/resource",
+        explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
+        receiptId: "rcpt_123",
+      },
+      error: null,
+      buy: mockBuy,
+      reset: mockReset,
+    });
+
+    const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    const receiptLink = screen.getByRole("link", { name: /view receipt/i });
+    expect(receiptLink).toHaveAttribute("href", expect.stringContaining("rcpt_123"));
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(defaultProps.onClose).toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: /view receipt/i })).toBeInTheDocument();
+  });
 });

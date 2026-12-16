@@ -27,6 +27,16 @@ describe('receiptUrl', () => {
       '/payments/a%2Fb%3Fc%23d%20e/receipt',
     );
   });
+
+  it('constructs a URL for a receipt id supplied by a purchase response', () => {
+    expect(receiptUrl('rcpt_01HZX9')).toBe('/payments/rcpt_01HZX9/receipt');
+  });
+
+  it('encodes reserved characters in a receipt id supplied by a purchase response', () => {
+    expect(receiptUrl('rcpt/01HZ X9?y#z')).toBe(
+      '/payments/rcpt%2F01HZ%20X9%3Fy%23z/receipt',
+    );
+  });
 });
 
 describe('fetchReceipt', () => {
@@ -116,6 +126,33 @@ describe('fetchReceipt', () => {
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/payments/a%2Fb%3Fc%23d%20e/receipt', expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it('requests the receipt route for a receipt id supplied by a purchase response', async () => {
+    const mockResponse = new Response(JSON.stringify({ id: 'rcpt_01HZX9' }), { headers: { 'content-type': 'application/json' } });
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      mockResponse,
+    );
+
+    const receipt = await fetchReceipt('rcpt_01HZX9');
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/payments/rcpt_01HZX9/receipt', expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(receipt).toEqual({ id: 'rcpt_01HZX9' });
+  });
+
+  it('encodes reserved characters in a receipt id supplied by a purchase response', async () => {
+    const mockResponse = new Response(JSON.stringify({ id: 'rcpt/01HZ X9?y#z' }), { headers: { 'content-type': 'application/json' } });
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      mockResponse,
+    );
+
+    await fetchReceipt('rcpt/01HZ X9?y#z');
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/payments/rcpt%2F01HZ%20X9%3Fy%23z/receipt', expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
 });
