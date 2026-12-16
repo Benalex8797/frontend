@@ -39,7 +39,13 @@
     "stat_onchain": "Registro en cadena",
     "stat_from": "Precio más bajo",
     "copy_address": "Copiar dirección de la billetera",
-    "address_copied": "Dirección de la billetera copiada"
+    "address_copied": "Dirección de la billetera copiada",
+    "sign_in": "Iniciar sesión",
+    "sign_out": "Cerrar sesión",
+    "signed_in": "Sesión iniciada",
+    "signin_failed": "No se pudo iniciar sesión. Inténtelo de nuevo.",
+    "session_expired_title": "Su sesión ha caducado",
+    "session_expired_body": "Vuelva a iniciar sesión con su billetera para continuar en esta página."
   },
   "catalog": {
     "empty_title": "El catálogo está vacío",
@@ -72,6 +78,8 @@
     "stale_banner_title": "Sin conexión — el catálogo puede estar desactualizado.",
     "stale_banner_with_time": "Mostrando el catálogo en caché de {{time}}. Conéctese para actualizar.",
     "stale_banner_no_time": "Mostrando el catálogo en caché. Conéctese para actualizar.",
+    "refresh_failed": "No se pudo actualizar el catálogo.",
+    "refresh_failed_hint": "Mostrando los últimos recursos cargados. Compruebe su conexión e inténtelo de nuevo.",
     "updating_previous": "Actualizando… resultados anteriores:",
     "by_publisher": "por {{name}}",
     "view_tx": "Ver tx",
@@ -160,7 +168,8 @@
   },
   "language": {
     "switch_to": "English",
-    "label": "Idioma"
+    "label": "Idioma",
+    "load_failed": "No se pudo cargar ese idioma. Inténtelo de nuevo."
   },
   "status": {
     "verified": "Verificado",

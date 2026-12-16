@@ -4,6 +4,16 @@ import userEvent from "@testing-library/user-event";
 import App from "./App.js";
 import { fetchCatalog, fetchRegistryStatus, fetchResourceMeta } from "./api/resources.js";
 import type { CatalogFilters } from "./api/resources.js";
+import i18n, { loadLocale } from "./i18n/config.js";
+import { clearSession, setSession } from "./lib/session.js";
+
+vi.mock("./i18n/config.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./i18n/config.js")>();
+  return { ...actual, loadLocale: vi.fn(actual.loadLocale) };
+});
+
+vi.mock("./components/CreatorDashboard.js", () => ({ CreatorDashboard: () => <p>creator dashboard</p> }));
+vi.mock("./components/AnalyticsDashboard.js", () => ({ AnalyticsDashboard: () => <p>analytics dashboard</p> }));
 import { ApiError } from "./api/http.js";
 import type { Resource } from "./components/ResourceCard.js";
 import { CATALOG_CHANNEL } from "./hooks/useCatalogSync.js";
@@ -267,6 +277,84 @@ describe("App copy confirmation toast timing (#298)", () => {
   });
 });
 
+describe("App failure recovery", () => {
+  beforeEach(() => {
+    vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 1 });
+    vi.mocked(fetchCatalog).mockReset().mockResolvedValue([mockResource]);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      clearSession();
+      await i18n.changeLanguage("en");
+    });
+  });
+
+  it("keeps the cards and offers a retry when a refresh of the same filters fails (#367)", async () => {
+    render(<App />);
+    await screen.findByText("Atlas of Stellar Networks");
+
+    // A failed search has no results of its own, so it shows only the error.
+    vi.mocked(fetchCatalog).mockRejectedValue(new Error("HTTP 500"));
+    await userEvent.type(screen.getByLabelText("Search resources"), "z");
+    expect(await screen.findByText("HTTP 500")).toBeInTheDocument();
+    expect(screen.queryByText("Atlas of Stellar Networks")).not.toBeInTheDocument();
+
+    // Back on the filters that loaded, the refresh fails but the cards stay.
+    await userEvent.clear(screen.getByLabelText("Search resources"));
+    const alert = await screen.findByText("Couldn't refresh the catalog.");
+    expect(alert.parentElement).toHaveTextContent(/Showing the last loaded listings/);
+    expect(screen.getByText("Atlas of Stellar Networks")).toBeInTheDocument();
+
+    vi.mocked(fetchCatalog).mockResolvedValue([resource({ title: "Refreshed Atlas" })]);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Refreshed Atlas")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the current language when the locale fails to load and recovers on retry (#366)", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(loadLocale).mockRejectedValueOnce(new Error("chunk failed"));
+    render(<App />);
+    await act(() => i18n.changeLanguage("en"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Español" }));
+    expect(await screen.findByText("Couldn't load that language. Please try again.")).toBeInTheDocument();
+    expect(i18n.language).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Resource Catalog");
+
+    await userEvent.click(screen.getByRole("button", { name: "Español" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Catálogo de recursos" })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe("es");
+    consoleError.mockRestore();
+  });
+
+  it.each([
+    ["Dashboard", "creator dashboard", "Panel"],
+    ["My Analytics", "analytics dashboard", "Mis Analíticas"],
+  ])("offers a localized sign-in when the session expires on %s (#365)", async (label, content, labelEs) => {
+    const session = () => ({ token: "token", expiresAt: Date.now() + 60_000 });
+    setSession(session());
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: label }));
+    expect(await screen.findByText(content)).toBeInTheDocument();
+
+    // Same path the expiry timer takes.
+    act(() => clearSession());
+    expect(screen.queryByText(content)).not.toBeInTheDocument();
+    expect(screen.getByText("Your session has expired")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-current", "page");
+
+    await userEvent.click(screen.getByRole("button", { name: "Español" }));
+    expect(await screen.findByText("Su sesión ha caducado")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Iniciar sesión" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: labelEs })).toHaveAttribute("aria-current", "page");
+
+    // Signing in again resumes the same page.
+    act(() => setSession(session()));
+    expect(await screen.findByText(content)).toBeInTheDocument();
 describe("App catalog counts (#369)", () => {
   it("labels the previous count until the filtered response settles", async () => {
     vi.mocked(fetchRegistryStatus).mockResolvedValue({ resourceCount: 2 });
