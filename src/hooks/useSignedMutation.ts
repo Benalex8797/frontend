@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { checkNetwork } from "./useNetworkCheck.js";
 import { signWithFreighter } from "../lib/freighter.js";
 import { newIdempotencyKey } from "../lib/idempotency.js";
@@ -36,6 +36,14 @@ export function useSignedMutation<TParams, TResult>(
   const [error, setError] = useState<string | null>(null);
   const [networkWarning, setNetworkWarning] = useState<string | null>(null);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function execute(params: TParams) {
     if (inFlightRef.current) {
@@ -54,9 +62,13 @@ export function useSignedMutation<TParams, TResult>(
       // Step 1 — fetch unsigned XDR from the server
       setStatus("preparing");
       const { unsignedXdr, networkPassphrase } = await callbacks.prepare(params, idempotencyKey);
+      // The hook was unmounted while preparing: abandon the operation before
+      // any wallet prompt can be opened.
+      if (!mountedRef.current) return;
 
       // Step 1b — warn if wallet is on the wrong network (non-blocking)
       const warning = await checkNetwork(networkPassphrase);
+      if (!mountedRef.current) return;
       if (warning) {
         setNetworkWarning(warning);
         setStatus("idle");
@@ -66,13 +78,16 @@ export function useSignedMutation<TParams, TResult>(
       // Step 2 — ask Freighter (or any SEP-43 wallet) to sign
       setStatus("signing");
       const signedXdr = await signWithFreighter(unsignedXdr, networkPassphrase);
+      if (!mountedRef.current) return;
 
       // Step 3 — submit signed XDR and sync DB
       setStatus("submitting");
       const updated = await callbacks.submit(params, signedXdr, idempotencyKey);
+      if (!mountedRef.current) return;
       setResult(updated);
       setStatus("confirmed");
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(
         err instanceof Error
           ? err.message
